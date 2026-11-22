@@ -43,28 +43,33 @@
 <style>
 /* ===== 打印预览单据样式（版式对齐“新增单据”页面） ===== */
 /* 纸张规格参数：一套变量同时驱动屏幕预览与实际打印，切换纸张时只换 class */
-.paper-a4 { --pw:210mm; --ph:297mm; --py:12mm; --px:10mm;
+.paper-a4 { --pw:210mm; --ph:297mm; --py:12mm; --px:10mm; --fs-head:16px;
   --fs-shop:30px; --fs-info:17px; --fs-tag:26px; --fs-no:16px; --fs-row:17px; --fs-tbl:16px; --fs-sum:17px; --fs-sign:17px;
   --cell-py:7px; --cell-px:5px; --tbl-my:18px; --row-my:12px; --head-mb:18px; }
-.paper-f1 { --pw:241mm; --ph:280mm; --py:10mm; --px:8mm;
+.paper-f1 { --pw:241mm; --ph:280mm; --py:10mm; --px:8mm; --fs-head:15px;
   --fs-shop:26px; --fs-info:15px; --fs-tag:22px; --fs-no:14px; --fs-row:15px; --fs-tbl:14px; --fs-sum:15px; --fs-sign:15px;
   --cell-py:5px; --cell-px:4px; --tbl-my:12px; --row-my:9px; --head-mb:12px; }
-.paper-f2 { --pw:241mm; --ph:140mm; --py:5mm; --px:6mm;
+.paper-f2 { --pw:241mm; --ph:140mm; --py:5mm; --px:6mm; --fs-head:13px;
   --fs-shop:20px; --fs-info:12px; --fs-tag:17px; --fs-no:11px; --fs-row:12px; --fs-tbl:12px; --fs-sum:12px; --fs-sign:12px;
   --cell-py:3px; --cell-px:3px; --tbl-my:8px; --row-my:6px; --head-mb:8px; }
-.paper-f3 { --pw:241mm; --ph:93mm; --py:3mm; --px:5mm;
+.paper-f3 { --pw:241mm; --ph:93mm; --py:3mm; --px:5mm; --fs-head:12px;
   --fs-shop:15px; --fs-info:10px; --fs-tag:13px; --fs-no:9px; --fs-row:10px; --fs-tbl:10px; --fs-sum:10px; --fs-sign:10px;
   --cell-py:2px; --cell-px:2px; --tbl-my:4px; --row-my:3px; --head-mb:4px; }
 
 .bill-doc { font-family: SimSun, 宋体, serif; color:#303133; position:relative; }
 .bill-doc .print-void { position:absolute; top:38%; left:50%; transform:translate(-50%,-50%) rotate(-18deg); font-size:80px; color:rgba(220,38,38,.38); border:6px solid rgba(220,38,38,.38); padding:4px 30px; letter-spacing:14px; z-index:5; pointer-events:none; }
-.bill-doc .bill-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:var(--head-mb,16px); }
+.bill-doc .bill-head { display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:0; line-height:1.1; }
 .bill-doc .bill-shop-name { font-size:var(--fs-shop,22px); font-weight:bold; }
-.bill-doc .bill-shop-info { font-size:var(--fs-info,13px); margin-top:4px; }
+.bill-doc .bill-meta-row { display:grid; grid-template-columns:47% 25% 28%; font-size:var(--fs-head,13px); line-height:1.1; margin-top:1px; }
+.bill-doc .bill-meta-row > div,
+.bill-doc .bill-customer-row > div,
+.bill-doc .bill-address-row > div { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .bill-doc .bill-tag { font-size:var(--fs-tag,17px); }
-.bill-doc .bill-no { font-size:var(--fs-no,13px); margin-top:4px; }
-.bill-doc .bill-info-row { display:flex; justify-content:space-between; font-size:var(--fs-row,13px); margin:var(--row-my,8px) 0; }
-.bill-doc table { width:100%; border-collapse:collapse; margin:var(--tbl-my,14px) 0; font-size:var(--fs-tbl,13px); }
+.bill-doc .bill-info-row { display:grid; font-size:var(--fs-head,13px); line-height:1.1; margin:1px 0 1px; }
+.bill-doc .bill-customer-row { grid-template-columns:40% 32% 28%; }
+.bill-doc .bill-customer-row > div:nth-child(3) { font-size:calc(var(--fs-head,13px) - 0.5px); padding-left:4px; }
+.bill-doc .bill-address-row { grid-template-columns:62% 38%; }
+.bill-doc table { width:100%; border-collapse:collapse; margin:2px 0 var(--tbl-my,14px); font-size:var(--fs-tbl,13px); }
 .bill-doc th, .bill-doc td { border:1px solid #222; padding:var(--cell-py,5px) var(--cell-px,4px); text-align:center; word-break:break-all; }
 .bill-doc .bill-sum-label { text-align:left; }
 .bill-doc .bill-sign { display:flex; justify-content:flex-start; font-size:var(--fs-sign,13px); margin-top:var(--row-my,8px); }
@@ -149,7 +154,7 @@
   </div>
   <div class="flex-1"></div>
   <div class="flex items-center gap-4 text-sm">
-    <span class="text-xs text-white/60">v1.3.6</span>
+    <span class="text-xs text-white/60">v1.3.18</span>
     <span><span id="currentUserName">--</span></span>
     <button onclick="doLogout()" class="border border-white/40 rounded px-3 py-1 text-xs hover:bg-white/10">退出</button>
   </div>
@@ -259,7 +264,10 @@
             <button id="btnBackArrow" onclick="backToOrderList()" class="hidden text-white text-xl leading-none px-1" title="返回上一级界面">←</button>
             <span id="salePageTitle">新增销售</span>
           </div>
-          <span id="salePageHint" class="text-xs opacity-90">输入品名联想 → 选择规格 → 自动带出编码与客户价；没有的规格直接输入，自动生成编码</span>
+          <div class="flex items-center gap-3">
+            <span id="salePageHint" class="text-xs opacity-90">输入品名联想 → 选择规格 → 自动带出编码与客户价；没有的规格直接输入，自动生成编码</span>
+            <button id="btnRefreshSale" type="button" onclick="refreshSaleData()" class="text-xs px-3 py-1 rounded whitespace-nowrap" style="background:#fff;color:#1d4ed8;border:1px solid #bfdbfe" title="从后端重新读取商品、客户、客户价和规格">刷新数据</button>
+          </div>
         </div>
         <div id="editOrderNotice" class="hidden px-4 py-2 text-xs border-b bg-yellow-50 text-yellow-800 flex items-center gap-3">
           <span>正在编辑订单：<b id="editOrderNo"></b></span>
@@ -1046,7 +1054,7 @@
 
 <!-- ==================== 商品编辑弹窗 ==================== -->
 <div id="goodsModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center z-50 no-print">
-  <div class="bg-white rounded-lg shadow-2xl overflow-hidden flex flex-col" style="width:520px;max-width:90vw;max-height:80vh;">
+  <div class="bg-white rounded-lg shadow-2xl overflow-hidden flex flex-col" style="width:600px;max-width:95vw;max-height:85vh;">
     <div class="bg-tableHeader text-white px-4 py-2 flex justify-between items-center shrink-0">
       <span>编辑商品</span>
       <button onclick="closeGoodsModal()" class="text-white text-xl leading-none" title="关闭">&times;</button>
@@ -1059,23 +1067,31 @@
       </div>
       <div class="grid grid-cols-2 gap-2">
         <div><label class="block mb-1">规格</label><input id="editGoodsSpec" class="border w-full px-2 py-1.5"></div>
-        <div><label class="block mb-1">最小单位（包/袋/kg）</label><input id="editGoodsUnit" list="unitOptions" class="border w-full px-2 py-1.5" placeholder="选择或输入单位" oninput="syncEditGoodsPrice()"></div>
+        <div><label class="block mb-1">库存单位（按它扣库存）</label><input id="editGoodsUnit" list="unitOptions" class="border w-full px-2 py-1.5" placeholder="盒/袋/条/kg" oninput="syncEditGoodsPrice()"></div>
       </div>
-      <div class="grid grid-cols-2 gap-2">
-        <div><label class="block mb-1">整件价（元/整件）</label><input id="editGoodsCasePrice" type="number" step="0.01" min="0" class="border w-full px-2 py-1.5" placeholder="输入整件销售价" oninput="syncEditGoodsPrice()"></div>
-        <div>
-          <label class="block mb-1">最小单位单价（自动换算）</label>
-          <input id="editGoodsPrice" type="number" step="0.0001" min="0" class="border w-full px-2 py-1.5 bg-gray-100 text-gray-600" readonly>
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <label>单位表（每个商品自己配置，倍数=1单位等于多少库存单位）</label>
+          <button type="button" id="addGoodsUnitBtn" onclick="addGoodsUnitRow()" class="border px-2 py-1 rounded text-xs bg-white hover:bg-gray-50">+ 添加单位</button>
         </div>
+        <div class="border rounded overflow-auto" style="max-height:210px;">
+          <table class="w-full text-xs">
+            <thead class="bg-gray-50 text-gray-600 sticky top-0">
+              <tr>
+                <th class="px-2 py-1 text-left w-20">单位</th>
+                <th class="px-2 py-1 text-left w-24">倍数</th>
+                <th class="px-2 py-1 text-left">打印规格</th>
+                <th class="px-2 py-1 text-left w-24">参考价</th>
+                <th class="px-2 py-1 w-8"></th>
+              </tr>
+            </thead>
+            <tbody id="editGoodsUnitsBody"></tbody>
+          </table>
+        </div>
+        <div id="editGoodsCaseHint" class="text-xs text-gray-400 mt-1 leading-tight">库存单位固定倍数 1；其他单位按实际填写，例如 条=10盒、件=100盒。</div>
       </div>
-      <div id="editGoodsCaseHint" class="text-xs text-gray-400 leading-tight">整件价 ÷ 每整件含最小单位数量 = 最小单位单价</div>
       <div class="grid gap-3" style="grid-template-columns:minmax(0,1fr) 180px">
         <div class="min-w-0">
-          <label class="block mb-1">包装单位换算（每行一个：单位=倍数）</label>
-          <textarea id="editGoodsUnits" rows="2" class="border w-full px-2 py-1.5" placeholder="包=5&#10;件=20" oninput="syncEditGoodsPrice()"></textarea>
-          <div class="text-xs text-gray-400 mt-1 leading-tight">最小单位固定为 1；可填 袋=24、件=20、箱=120，库存和成本自动折算。</div>
-        </div>
-        <div>
           <label class="block mb-1">保质期（自动推算到期日）</label>
           <div class="flex gap-1.5">
             <select id="editGoodsShelfUnit" class="border px-1.5 py-1.5 w-16">
@@ -1231,23 +1247,24 @@
       <div id="printDom" class="bill-doc">
         <div id="printVoidMark" class="print-void hidden">作废</div>
         <div class="bill-head">
-          <div>
-            <div class="bill-shop-name" id="print_shopName"></div>
-            <div class="bill-shop-info"><span id="print_shopAddr"></span>&nbsp;&nbsp;&nbsp;TEL：<span id="print_shopTel"></span></div>
-          </div>
-          <div style="text-align:right;">
-            <div class="bill-tag">[销售单]</div>
-            <div class="bill-no">NO.：<span id="print_orderNo"></span></div>
-          </div>
+          <div class="bill-shop-name" id="print_shopName"></div>
+          <div class="bill-tag">[销售单]</div>
         </div>
 
-        <div class="bill-info-row">
-          <div>客户名称：<span id="print_customer"></span></div>
-          <div>客户电话：<span id="print_custTel"></span></div>
+        <div class="bill-meta-row">
+          <div><span id="print_shopAddr"></span></div>
+          <div>TEL：<span id="print_shopTel"></span></div>
+          <div>NO.:<span id="print_orderNo"></span></div>
         </div>
-        <div class="bill-info-row">
-          <div>客户地址：<span id="print_custAddr"></span></div>
-          <div>备　　注：<span id="print_billRemark"></span></div>
+
+        <div class="bill-info-row bill-customer-row">
+          <div>客户：<span id="print_customer"></span></div>
+          <div>电话：<span id="print_custTel"></span></div>
+          <div>销售日期&nbsp;<span id="print_billDate"></span></div>
+        </div>
+        <div class="bill-info-row bill-address-row">
+          <div>地址：<span id="print_custAddr"></span></div>
+          <div>备注：<span id="print_billRemark"></span></div>
         </div>
 
         <table>
@@ -1356,9 +1373,10 @@
 
 <script src="./assets/echarts.min.js"></script>
 <script src="./config.js?v=20261120a"></script>
-<script src="./app.js?v=20261121e"></script>
+<script src="./app.js?v=20261123h"></script>
 </body>
 </html>
+
 
 
 

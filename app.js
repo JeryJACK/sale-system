@@ -16,6 +16,7 @@ let currentUser = null;
 let shopInfo = { name: '', addr: '', tel: '' };
 let customers = [];
 let goodsList = [];
+let lastGoodsRefreshAt = 0;     // 商品资料最近一次从后端拉取的时间
 let priceMap = {};              // goods_id -> {price, history, ...}（当前客户）
 let printPrefMap = {};          // goods_id -> true：该客户打印这张商品时隐藏规格
 let currentCustomer = null;
@@ -1930,22 +1931,43 @@ function unitPrice(row, unitName) {
   return Math.round(basePrice * Number((unit && unit.factor) || 1) * 10000) / 10000;
 }
 
-/* 包装单位显示完整规格：400g + 件(40倍/袋) => 400g*40袋 */
+/* 包装单位显示完整规格：优先使用商品单位表里配置的规格文字 */
 function displaySpec(row) {
   const spec = String(row.spec || '').trim();
-  if (!spec || spec.indexOf('*') >= 0 || spec.indexOf('×') >= 0) return spec;
   const unitName = String(row.unit || '').trim();
+  const unit = (row.units || []).find(function (u) { return u.unit === unitName; });
+  if (unit && String(unit.spec_text || '').trim()) return String(unit.spec_text).trim();
+  if (!spec || spec.indexOf('*') >= 0 || spec.indexOf('×') >= 0) return spec;
   const baseUnit = row.baseUnit || ((row.units || []).find(function (u) { return u.is_base; }) || {}).unit || '';
   const slashIndex = spec.indexOf('/');
   if (slashIndex >= 0) {
     return spec;
   }
   if (baseUnit && spec.toLowerCase().slice(-baseUnit.length) === baseUnit.toLowerCase()) return spec;
-  const unit = (row.units || []).find(function (u) { return u.unit === unitName; });
   const factor = Number((unit && unit.factor) || 1);
   if (factor > 1 && baseUnit) {
     return spec + '*' + String(factor) + baseUnit;
   }
+  return spec;
+}
+
+/* 打印用规格：24kg/袋这种包装规格，只有按“袋”卖才打印；
+   按 kg 等最小单位卖时留空，避免把一整袋的包装规格写到散装行上。 */
+function printSpec(row) {
+  if (!row || row.hideSpec) return '';
+  const spec = displaySpec(row);
+  if (!spec) return '';
+  const unitName = String(row.unit || '').trim();
+  const unit = (row.units || []).find(function (u) { return u.unit === unitName; });
+  // 商品资料里给这个单位单独填了“打印规格”，就按填的原样打印；
+  // 只有没填时才走下面的旧规则，避免把“24kg/袋”打印到按 kg 卖的散装行。
+  if (unit && String(unit.spec_text || '').trim()) return spec;
+  const baseUnit = row.baseUnit || ((row.units || []).find(function (u) { return u.is_base; }) || {}).unit || '';
+  const packMatch = spec.match(/\/\s*([^/*×]+?)\s*$/);
+  if (packMatch) {
+    return packMatch[1] === unitName ? spec : '';
+  }
+  if (/[/*×]/.test(spec) && baseUnit && unitName === baseUnit) return '';
   return spec;
 }
 
@@ -2830,13 +2852,63 @@ function applyPricesForCustomer() {
   });
 }
 
+/* 手动刷新开单页依赖的后端数据：商品、客户、客户价、打印规格记忆、店铺信息。
+   未保存的草稿行会按最新商品资料自动重填；已保存单据只刷新可选资料，不改历史明细。 */
+async function refreshSaleData() {
+  const button = $('btnRefreshSale');
+  if (button && button.disabled) return;
+  const oldText = button ? button.textContent : '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '刷新中…';
+  }
+  try {
+    shopInfo = await api('/shop');
+    await refreshCustomers();
+    await refreshGoods();
+    if (currentCustomer) {
+      await loadCustomerPrintPrefs(currentCustomer.id);
+    }
+    sellRows.forEach(function (row) { reconcilePrintPref(row); });
+    if (currentPage === 'sale' && $('sellTableBody')) {
+      renderSellTable();
+      applyPricesToEmptyRows();
+    }
+    renderShopInfo();
+    const draft = !editingOrderId;
+    toast(
+      '已刷新：商品 ' + goodsList.length + ' 个，客户 ' + customers.length + ' 个' +
+      (draft ? '；未保存单据已按最新商品资料更新' : '；已保存单据的历史明细保持不变'),
+      'ok'
+    );
+  } catch (err) {
+    toast('刷新失败：' + err.message, 'err');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = oldText || '刷新数据';
+    }
+  }
+}
+
 /* ==================== 商品选择弹窗 ==================== */
-function openProductModal(rowIndex) {
+async function openProductModal(rowIndex) {
   currentEditRowIndex = rowIndex;
   const modal = $('productModal');
   modal.classList.remove('hidden');
   modal.classList.add('flex');
   $('productSearch').value = '';
+  if ($('productModalBody')) {
+    $('productModalBody').innerHTML = '<tr><td colspan="5" class="text-center text-gray-400 py-6">正在刷新商品资料…</td></tr>';
+  }
+  try {
+    if (Date.now() - lastGoodsRefreshAt > 60000) {
+      await refreshGoods();
+    }
+  } catch (err) {
+    toast('自动刷新商品失败，可点右上角“刷新数据”重试：' + err.message, 'err');
+  }
+  if (currentEditRowIndex === null) return;
   filterProductList();
 }
 
@@ -2903,33 +2975,70 @@ async function addProduct() {
 /* ==================== 商品资料 ==================== */
 async function refreshGoods() {
   goodsList = await fetchAll('/goods');
+  lastGoodsRefreshAt = Date.now();
   loaded.goods = true;
   specCache = {};
   purchaseSpecCache = {};
   if (currentCustomer) {
-    loadCustomerPrices(currentCustomer.id).catch(function () {});
+    await loadCustomerPrices(currentCustomer.id);
   } else {
     priceMap = {};
   }
   if (currentPage === 'stock') renderGoodsManage();
   syncSellRowsWithGoods();
+  if (currentPage === 'sale' && $('sellTableBody')) {
+    applyPricesToEmptyRows();
+  }
+  return goodsList;
 }
 
-/* 商品资料修改后，同步已在销售页里的同一商品行，不用重启软件 */
-function syncSellRowsWithGoods() {
+/* 商品资料变化后，同步尚未保存的销售草稿。
+   已保存/已打印的单据不动价格和规格，避免把历史单改成今天的新资料。 */
+function syncSellRowsWithGoods(opts) {
+  if (editingOrderId && !(opts && opts.force)) return false;
   let changed = false;
-  sellRows.forEach(function (row) {
+  sellRows.forEach(function (row, index) {
     if (!row.goods_id) return;
     const goods = findGoodsById(row.goods_id);
     if (!goods) return;
     const units = goods.units || [];
+    const wasAuto = row.priceAuto || row.price === '' || row.price === null || row.price === undefined;
+    const nextAllowUnitEdit = !String(goods.spec || '').trim();
+    const nextUnit = units.some(function (u) { return u.unit === row.unit; })
+      ? row.unit
+      : (nextAllowUnitEdit && row.unit
+        ? row.unit
+        : (units.some(function (u) { return u.unit === goods.default_sale_unit; })
+          ? goods.default_sale_unit
+          : (goods.base_unit || goods.unit || row.baseUnit)));
+
+    row.pid = goods.code || row.pid;
     row.pname = goods.name || row.pname;
-    row.spec = goods.spec || row.spec;
+    row.spec = goods.spec || '';
+    row.allowUnitEdit = nextAllowUnitEdit;
     row.units = units;
     row.baseUnit = goods.base_unit || goods.unit || row.baseUnit;
     row.defaultPrice = goods.default_price;
-    if (!units.some(function (u) { return u.unit === row.unit; })) {
-      row.unit = row.baseUnit;
+    const nextShelfLife = Number(goods.shelf_life_days || 0);
+    row.shelfLifeDays = nextShelfLife;
+    if (row.unit !== nextUnit) {
+      row.unit = nextUnit;
+      row.unitChanged = true;
+    }
+    row.history = historyForUnit(row, row.unit);
+    if (wasAuto) {
+      row.price = '';
+      row.priceAuto = false;
+      applyCustomerPrice(index, true);
+    }
+    if (row.makeDate && !row.expireManual) {
+      if (nextShelfLife > 0) {
+        row.expDate = addDays(row.makeDate, nextShelfLife);
+        row.expireAuto = true;
+      } else if (row.expireAuto) {
+        row.expDate = '';
+        row.expireAuto = false;
+      }
     }
     row.specFor = '';
     row.specOptions = [];
@@ -2942,6 +3051,7 @@ function syncSellRowsWithGoods() {
       sellRowsDirty = false;
     }
   }
+  return changed;
 }
 
 function unitsText(goods) {
@@ -2952,56 +3062,140 @@ function unitsText(goods) {
   }).join(' / ');
 }
 
-function unitsFormText(goods) {
-  const units = (goods.units || []).filter(function (u) { return !u.is_base && Number(u.factor) > 1; });
-  return units.map(function (u) { return u.unit + '=' + Number(u.factor); }).join('\n');
+let goodsUnitBaseDraft = { unit: '', factor: 1, spec_text: '', price: null };
+let goodsUnitDraft = [];
+
+function goodsUnitDraftFrom(goods) {
+  const units = (goods && goods.units) || [];
+  const baseUnit = (goods && (goods.base_unit || goods.unit)) || '';
+  const baseRow = units.find(function (u) { return u.unit === baseUnit; }) || {};
+  goodsUnitBaseDraft = {
+    unit: baseUnit,
+    factor: 1,
+    spec_text: String(baseRow.spec_text || ''),
+    price: (baseRow.price === null || baseRow.price === undefined)
+      ? (goods && goods.default_price !== null && goods.default_price !== undefined ? Number(goods.default_price) : null)
+      : Number(baseRow.price)
+  };
+  goodsUnitDraft = units
+    .filter(function (u) { return u.unit !== baseUnit; })
+    .map(function (u) {
+      return {
+        unit: String(u.unit || ''),
+        factor: Number(u.factor || 1),
+        spec_text: String(u.spec_text || ''),
+        price: u.price === null || u.price === undefined ? null : Number(u.price)
+      };
+    })
+    .sort(function (a, b) { return a.factor - b.factor; });
+  if (!goodsUnitBaseDraft.unit) {
+    goodsUnitBaseDraft.unit = (goods && goods.unit) || '';
+  }
 }
 
-function parseUnitsForm(text) {
-  return String(text || '').split(/\n|；|;/).map(function (line) {
-    const match = line.trim().match(/^([^=＝\s]+)\s*[=＝]\s*(\d+(?:\.\d+)?)$/);
-    if (!match) return null;
-    return { unit: match[1], factor: Number(match[2]) };
-  }).filter(function (u) { return u && u.factor > 1; });
-}
-
-function editGoodsCaseUnit(units) {
-  const base = ($('editGoodsUnit') ? $('editGoodsUnit').value : '').trim();
-  let best = null;
-  (units || parseUnitsForm($('editGoodsUnits') ? $('editGoodsUnits').value : '')).forEach(function (u) {
-    if (u.unit === base) return;
-    if (!best || Number(u.factor) > Number(best.factor)) best = u;
+function renderGoodsUnitDraft() {
+  const body = $('editGoodsUnitsBody');
+  if (!body) return;
+  const rows = [];
+  rows.push(
+    '<tr class="border-t bg-gray-50" data-base="1">' +
+      '<td class="px-2 py-1"><span id="goodsBaseUnitCell">' + esc(goodsUnitBaseDraft.unit || '—') + '</span><span class="text-gray-400"> 基准</span></td>' +
+      '<td class="px-2 py-1 text-gray-500">1</td>' +
+      '<td class="px-2 py-1"><input data-need="pack" class="border w-full px-1 py-0.5" value="' + esc(goodsUnitBaseDraft.spec_text || '') + '" placeholder="如 45g/盒" oninput="updateGoodsBaseDraft(\'spec_text\', this.value)"></td>' +
+      '<td class="px-2 py-1"><input data-need="price" type="number" step="0.0001" min="0" class="border w-full px-1 py-0.5" value="' + esc(goodsUnitBaseDraft.price === null ? '' : goodsUnitBaseDraft.price) + '" oninput="updateGoodsBaseDraft(\'price\', this.value)"></td>' +
+      '<td class="px-2 py-1"></td>' +
+    '</tr>'
+  );
+  goodsUnitDraft.forEach(function (u, index) {
+    rows.push(
+      '<tr class="border-t">' +
+        '<td class="px-2 py-1"><input data-need="pack" class="border w-full px-1 py-0.5" value="' + esc(u.unit || '') + '" placeholder="条/包/件" oninput="updateGoodsUnitDraft(' + index + ',\'unit\',this.value)"></td>' +
+        '<td class="px-2 py-1"><input data-need="pack" type="number" step="0.0001" min="0.0001" class="border w-full px-1 py-0.5" value="' + esc(u.factor) + '" oninput="updateGoodsUnitDraft(' + index + ',\'factor\',this.value)"></td>' +
+        '<td class="px-2 py-1"><input data-need="pack" class="border w-full px-1 py-0.5" value="' + esc(u.spec_text || '') + '" placeholder="如 10盒/条" oninput="updateGoodsUnitDraft(' + index + ',\'spec_text\',this.value)"></td>' +
+        '<td class="px-2 py-1"><input data-need="price" type="number" step="0.0001" min="0" class="border w-full px-1 py-0.5" value="' + esc(u.price === null ? '' : u.price) + '" oninput="updateGoodsUnitDraft(' + index + ',\'price\',this.value)"></td>' +
+        '<td class="px-2 py-1 text-center"><button type="button" class="text-red-500" title="删除单位" onclick="removeGoodsUnitRow(' + index + ')" ' + (canDo('stock.pack') ? '' : 'disabled') + '>&times;</button></td>' +
+      '</tr>'
+    );
   });
-  return best;
+  body.innerHTML = rows.join('');
+  const packAllowed = canDo('stock.pack');
+  const priceAllowed = canDo('stock.price');
+  body.querySelectorAll('[data-need]').forEach(function (el) {
+    el.disabled = el.getAttribute('data-need') === 'pack' ? !packAllowed : !priceAllowed;
+  });
+  if ($('addGoodsUnitBtn')) $('addGoodsUnitBtn').disabled = !packAllowed;
+  syncEditGoodsPrice();
 }
 
-function editGoodsCaseFactor(units) {
-  const unit = editGoodsCaseUnit(units);
-  return unit ? Number(unit.factor) : 1;
+function updateGoodsBaseDraft(field, value) {
+  goodsUnitBaseDraft[field] = field === 'price' ? (String(value).trim() === '' ? null : Number(value)) : String(value);
+}
+
+function updateGoodsUnitDraft(index, field, value) {
+  const row = goodsUnitDraft[index];
+  if (!row) return;
+  if (field === 'factor') row.factor = String(value).trim() === '' ? '' : Number(value);
+  else if (field === 'price') row.price = String(value).trim() === '' ? null : Number(value);
+  else row[field] = String(value);
+}
+
+function addGoodsUnitRow() {
+  goodsUnitDraft.push({ unit: '', factor: '', spec_text: '', price: null });
+  renderGoodsUnitDraft();
+  const body = $('editGoodsUnitsBody');
+  const inputs = body ? body.querySelectorAll('tr:not([data-base]) input') : [];
+  if (inputs.length) inputs[inputs.length - 4].focus();
+}
+
+function removeGoodsUnitRow(index) {
+  goodsUnitDraft.splice(index, 1);
+  renderGoodsUnitDraft();
 }
 
 function syncEditGoodsPrice() {
-  const caseInput = $('editGoodsCasePrice');
-  const minInput = $('editGoodsPrice');
+  const baseInput = $('editGoodsUnit');
+  if (baseInput) goodsUnitBaseDraft.unit = String(baseInput.value || '').trim();
+  const baseCell = $('goodsBaseUnitCell');
+  if (baseCell) baseCell.textContent = goodsUnitBaseDraft.unit || '—';
   const hint = $('editGoodsCaseHint');
-  if (!caseInput || !minInput || !hint) return;
-  const units = parseUnitsForm($('editGoodsUnits') ? $('editGoodsUnits').value : '');
-  const base = ($('editGoodsUnit') ? $('editGoodsUnit').value : '').trim();
-  const factor = editGoodsCaseFactor(units);
-  const caseText = String(caseInput.value || '').trim();
-  if (caseText === '') {
-    minInput.value = '';
-  } else {
-    const value = Number(caseText);
-    minInput.value = Number.isFinite(value)
-      ? String(Math.round(value / factor * 10000) / 10000)
-      : '';
+  if (!hint) return;
+  const base = goodsUnitBaseDraft.unit;
+  const cases = goodsUnitDraft.filter(function (u) { return String(u.unit || '').trim() && Number(u.factor) > 0; });
+  if (!cases.length) {
+    hint.className = 'text-xs text-gray-400 mt-1 leading-tight';
+    hint.textContent = '当前只有库存单位「' + (base || '未填写') + '」；需要按条/包/件卖时点“添加单位”。';
+    return;
   }
-  const baseLine = units.filter(function (u) { return u.unit === base; })[0];
-  hint.className = 'text-xs mt-1 ' + (baseLine ? 'text-red-500' : 'text-gray-400');
-  hint.textContent = baseLine
-    ? '“' + base + '”已经是最小单位，不能再用“' + base + '=' + Number(baseLine.factor) + '”当整件；请把最小单位改成袋/包/kg 等更小单位。'
-    : '1 整件 = ' + factor + ' 个「' + (base || '最小单位') + '」，最小单位单价 = 整件价 ÷ ' + factor;
+  const top = cases.slice().sort(function (a, b) { return Number(b.factor) - Number(a.factor); })[0];
+  hint.className = 'text-xs text-gray-400 mt-1 leading-tight';
+  hint.textContent = '库存单位「' + (base || '未填写') + '」；1' + top.unit + ' = ' + Number(top.factor) + (base || '库存单位') + '。每个单位可单独填打印规格和参考价，互不强制换算。';
+}
+
+function collectGoodsUnitDraft() {
+  const base = String($('editGoodsUnit') ? $('editGoodsUnit').value : '').trim();
+  if (!base) throw new Error('请填写库存单位');
+  const seen = { [base]: true };
+  const result = [{
+    unit: base,
+    factor: 1,
+    spec_text: String(goodsUnitBaseDraft.spec_text || '').trim(),
+    price: goodsUnitBaseDraft.price === null || !Number.isFinite(Number(goodsUnitBaseDraft.price)) ? null : Number(goodsUnitBaseDraft.price)
+  }];
+  goodsUnitDraft.forEach(function (u) {
+    const unit = String(u.unit || '').trim();
+    if (!unit) return;
+    if (seen[unit]) throw new Error('单位「' + unit + '」重复，请只保留一行');
+    seen[unit] = true;
+    const factor = Number(u.factor);
+    if (!Number.isFinite(factor) || factor <= 0) throw new Error('单位「' + unit + '」的倍数必须大于 0');
+    result.push({
+      unit: unit,
+      factor: factor,
+      spec_text: String(u.spec_text || '').trim(),
+      price: u.price === null || !Number.isFinite(Number(u.price)) ? null : Number(u.price)
+    });
+  });
+  return result.sort(function (a, b) { return a.factor - b.factor; });
 }
 
 function renderGoodsManage() {
@@ -3148,25 +3342,15 @@ function openGoodsEdit(id) {
   $('editGoodsCode').value = goods.code || '';
   $('editGoodsName').value = goods.name || '';
   $('editGoodsSpec').value = goods.spec || '';
-  $('editGoodsUnit').value = goods.base_unit || goods.unit || '';
-  $('editGoodsUnits').value = unitsFormText(goods);
+  goodsUnitDraftFrom(goods);
+  $('editGoodsUnit').value = goodsUnitBaseDraft.unit || '';
+  renderGoodsUnitDraft();
   const shelf = shelfPartsFromDays(goods.shelf_life_days);
   $('editGoodsShelfLife').value = shelf.value;
   $('editGoodsShelfUnit').value = shelf.unit;
-  const basePrice = goods.default_price === null || goods.default_price === undefined ? '' : Number(goods.default_price);
-  const factor = editGoodsCaseFactor(goods.units);
-  const caseUnit = editGoodsCaseUnit(goods.units);
-  const existingCasePrice = caseUnit && caseUnit.price !== null && caseUnit.price !== undefined ? Number(caseUnit.price) : null;
-  $('editGoodsCasePrice').value = existingCasePrice !== null
-    ? existingCasePrice
-    : (basePrice === '' ? '' : Math.round(basePrice * factor * 100) / 100);
-  $('editGoodsPrice').value = basePrice;
-  syncEditGoodsPrice();
   $('editGoodsName').readOnly = !canDo('stock.edit');
   $('editGoodsSpec').readOnly = !canDo('stock.edit');
   $('editGoodsUnit').readOnly = !canDo('stock.pack');
-  $('editGoodsUnits').readOnly = !canDo('stock.pack');
-  $('editGoodsCasePrice').readOnly = !canDo('stock.price');
   $('editGoodsShelfUnit').disabled = !canDo('stock.shelf');
   $('editGoodsShelfLife').readOnly = !canDo('stock.shelf');
   const modal = $('goodsModal');
@@ -3192,18 +3376,17 @@ function closeGoodsModal() {
 
 async function saveGoodsEdit() {
   const id = Number($('editGoodsId').value);
-  const caseText = String($('editGoodsCasePrice').value || '').trim();
-  const units = parseUnitsForm($('editGoodsUnits').value);
   const baseUnit = $('editGoodsUnit').value.trim();
-  if (units.some(function (u) { return u.unit === baseUnit; })) {
-    return toast('“' + baseUnit + '”已是最小单位，不能再用它当整件；请把最小单位改成袋、包、kg 等更小单位', 'err');
+  let units;
+  try {
+    units = collectGoodsUnitDraft();
+  } catch (err) {
+    return toast(err.message, 'err');
   }
-  const factor = editGoodsCaseFactor(units);
-  const casePrice = caseText === '' ? null : Number(caseText);
-  const minPrice = casePrice === null ? null : Math.round(casePrice / factor * 10000) / 10000;
-  units.forEach(function (u) {
-    u.price = minPrice === null ? null : Math.round(minPrice * Number(u.factor) * 10000) / 10000;
-  });
+  const baseRow = units.find(function (u) { return u.unit === baseUnit; }) || {};
+  const defaultPrice = baseRow.price === null || baseRow.price === undefined ? null : Number(baseRow.price);
+  const saleDefault = units.some(function (u) { return u.unit === goodsEditDefaults.sale; }) ? goodsEditDefaults.sale : baseUnit;
+  const purchaseDefault = units.some(function (u) { return u.unit === goodsEditDefaults.purchase; }) ? goodsEditDefaults.purchase : baseUnit;
   try {
     await api('/goods/' + id, {
       method: 'PUT',
@@ -3211,18 +3394,18 @@ async function saveGoodsEdit() {
         code: $('editGoodsCode').value.trim(),
         name: $('editGoodsName').value.trim(),
         spec: $('editGoodsSpec').value.trim(),
-        unit: $('editGoodsUnit').value.trim(),
-        base_unit: $('editGoodsUnit').value.trim(),
-        default_sale_unit: goodsEditDefaults.sale,
-        default_purchase_unit: goodsEditDefaults.purchase,
+        unit: baseUnit,
+        base_unit: baseUnit,
+        default_sale_unit: saleDefault,
+        default_purchase_unit: purchaseDefault,
         units: units,
         shelf_life_days: shelfDaysFromInput($('editGoodsShelfLife').value, $('editGoodsShelfUnit').value),
-        default_price: minPrice
+        default_price: defaultPrice
       }
     });
     closeGoodsModal();
     await refreshGoods();
-    toast('商品建议价已保存；客户价格记忆未改动', 'ok');
+    toast('商品单位、打印规格和参考价已保存', 'ok');
   } catch (err) { toast(err.message, 'err'); }
 }
 
@@ -5973,7 +6156,7 @@ async function printSellBill() {
     return '<tr>' +
       '<td>' + esc(row.pid) + '</td>' +
       '<td>' + esc(row.pname) + '</td>' +
-      '<td>' + esc(row.hideSpec ? '' : displaySpec(row)) + '</td>' +
+      '<td>' + esc(printSpec(row)) + '</td>' +
       '<td>' + esc(row.unit) + '</td>' +
       '<td>' + esc(row.qty) + '</td>' +
       '<td>' + money(row.price) + '</td>' +
@@ -5991,6 +6174,7 @@ async function printSellBill() {
   $('print_shopAddr').textContent = shopInfo.addr || '中卫市沙坡头区文昌镇四季鲜批发市场19#S11';
   $('print_shopTel').textContent = shopInfo.tel || '13409552186';
   $('print_orderNo').textContent = $('sellOrderNo').value;
+  $('print_billDate').textContent = $('sellDate').value;
   $('print_customer').textContent = $('sellCustomerInput').value || '散客';
   $('print_custAddr').textContent = $('custAddr').value;
   $('print_custTel').textContent = $('custTel').value;
@@ -6066,7 +6250,7 @@ function buildDesktopPrintJob(cfg) {
       return {
         code: row.pid,
         name: row.pname,
-        spec: row.hideSpec ? '' : displaySpec(row),
+        spec: printSpec(row),
         unit: row.unit,
         qty: row.qty,
         price: money(row.price),
