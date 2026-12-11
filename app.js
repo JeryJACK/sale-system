@@ -30,23 +30,36 @@ let specCache = {};             // 品名+客户 -> 规格列表（含该客户�
 let batchTargetRow = null;
 let editingOrder = null;
 let editingOrderId = null;
+let loadedOrderId = null;       // 当前 sellRows 真正属于哪一张订单，防止加载过程中把上一单明细写进新单
+let orderLoading = false;       // 正在加载订单详情，此期间禁止保存/打印
 let printSaving = false;
 let purchaseRows = [];
 let purchaseNo = '';
 let stockConfig = { mode: 'weight', strategy: 'fifo', allow_negative: false, close_month: '' };
-let statRows = [];
-let statBarChart = null;
-let statTrendChart = null;
-let statPieChart = null;
-let statTrendRows = [];
-let statPieData = [];
-let statSelectedTarget = '';
-let statGoodsIds = [];
-let statCustomerNos = [];
-let statTablePage = 1;
-let statTableSortKey = 'time_label';
-let statTableSortDir = -1;
-const statPageSize = 20;
+let anState = {
+  view: 'customer',
+  metric: 'turnover',
+  focusCustomer: 0,
+  focusGoods: 0,
+  donutBy: 'goods',
+  jumpFrom: null,
+  loading: false
+};
+let anOverview = null;
+let anCustomer = null;
+let anGoods = null;
+let anCharts = {};
+let anGoodsIds = [];
+let anCustomerNos = [];
+let anTableState = {
+  customer: { page: 1, size: 15, sort: 'turnover', dir: -1 },
+  rank: { page: 1, size: 15, sort: 'turnover', dir: -1 },
+  goods: { page: 1, size: 15, sort: 'turnover', dir: -1 },
+  cross: { page: 1, size: 12, sort: 'turnover', dir: -1 }
+};
+let anLineRows = [];
+let anLineTitle = '';
+let anCustomMetrics = { customer: null, goods: null };
 let priceModalCustomer = null;
 let priceModalRows = [];
 let loaded = { customers: false, goods: false };
@@ -67,6 +80,10 @@ function money(value) {
 
 function todayStr() {
   const d = new Date();
+  return localDate(d);
+}
+
+function localDate(d) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
@@ -1324,15 +1341,16 @@ async function loadCustomerPrintPrefs(customerId) {
   }
 }
 
-async function loadCustomerPrices(customerId) {
+async function loadCustomerPrices(customerId, shownCustomer) {
   try {
     const list = await api('/customers/' + encodeURIComponent(customerId) + '/prices');
     priceMap = {};
     list.forEach(function (item) { priceMap[item.goods_id] = item; });
     const priced = list.filter(function (item) { return item.price !== null && item.price !== undefined; }).length;
+    const tipWho = shownCustomer || currentCustomer;
     const tip = $('customerPriceTip');
     tip.classList.remove('hidden');
-    tip.innerHTML = '已加载 <b>' + esc(currentCustomer ? ('#' + currentCustomer.customer_no + ' ' + currentCustomer.name) : '') + '</b> 的客户价：' +
+    tip.innerHTML = '已加载 <b>' + esc(tipWho ? ('#' + tipWho.customer_no + ' ' + tipWho.name) : '') + '</b> 的客户价：' +
       priced + ' 个商品有历史价格，输入商品编码会按“客户编号 + 商品编码”带出最近一次价格。' +
       ' <button class="underline text-primaryBlue" onclick="openPriceModalById(\'' + esc(customerId) + '\')">维护价格表</button>';
   } catch (err) {
@@ -1350,6 +1368,13 @@ function findGoodsById(id) {
   return goodsList.find(function (g) { return Number(g.id) === Number(id); }) || null;
 }
 
+/* 单据保存时规格以商品主档为准：商品资料改过规格后，
+   旧订单里残留的规格文字不能继续拿去和后端新的单位换算做校验。 */
+function goodsMasterSpec(row) {
+  const goods = row && row.goods_id ? findGoodsById(row.goods_id) : null;
+  return (goods && String(goods.spec || '').trim()) || String((row && row.spec) || '').trim();
+}
+
 /* ==================== 销售明细行 ==================== */
 function newRow() {
   return {
@@ -1359,6 +1384,7 @@ function newRow() {
     makeDate: '', expDate: '', remark: '', stock_id: null,
     shelfLifeDays: 0, expireManual: false, history: [], defaultPrice: null,
     hideSpec: false, hideSpecTouched: false, hideSpecGoodsId: null,
+    pendingNoSpec: false,
     specOptions: [], specFor: '', specBusy: false
   };
 }
@@ -1663,6 +1689,7 @@ function onPnameInput(index, value) {
   if (!row) return;
   const previous = row.pname;
   row.pname = value;
+  if (value !== previous) row.pendingNoSpec = false;
   scheduleAudit('product_typing', { row_index: index, field: 'goods_name', value: value }, 1000);
   if (row.goods_id && value !== previous) {
     row.goods_id = null;
@@ -1740,12 +1767,7 @@ function renderNameSuggest(index, errorText) {
   const box = tr.cells[2].querySelector('.name-suggest');
   if (!box) return;
   const input = tr.cells[2].querySelector('input');
-  if (input) {
-    const rect = input.getBoundingClientRect();
-    box.style.left = rect.left + 'px';
-    box.style.top = (rect.bottom + 1) + 'px';
-    box.style.width = Math.max(rect.width, 340) + 'px';
-  }
+  if (input) positionSuggestBox(box, input, 340);
   if (nameSuggest.index !== index || !nameSuggest.kw) {
     box.classList.add('hidden');
     box.innerHTML = '';
@@ -1844,9 +1866,27 @@ function setCellValue(index, cellIndex, value) {
 
 function positionSuggestBox(box, input, minWidth) {
   const rect = input.getBoundingClientRect();
-  box.style.left = rect.left + 'px';
-  box.style.top = (rect.bottom + 1) + 'px';
-  box.style.width = Math.max(rect.width, minWidth) + 'px';
+  const margin = 8;
+  const gap = 1;
+  const wantedHeight = 224;
+  const belowSpace = window.innerHeight - rect.bottom - margin;
+  const aboveSpace = rect.top - margin;
+  // 下方空间不足时向上展开，避免被窗口底部或任务栏遮住
+  const placeAbove = belowSpace < 160 && aboveSpace > belowSpace;
+  const maxWidth = Math.max(120, window.innerWidth - margin * 2);
+  const width = Math.min(Math.max(rect.width, minWidth), maxWidth);
+
+  box.style.left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)) + 'px';
+  box.style.width = width + 'px';
+  if (placeAbove) {
+    box.style.top = 'auto';
+    box.style.bottom = (window.innerHeight - rect.top + gap) + 'px';
+    box.style.maxHeight = Math.max(72, Math.min(wantedHeight, aboveSpace)) + 'px';
+  } else {
+    box.style.bottom = 'auto';
+    box.style.top = (rect.bottom + gap) + 'px';
+    box.style.maxHeight = Math.max(72, Math.min(wantedHeight, belowSpace)) + 'px';
+  }
 }
 
 function specCacheKey(name) {
@@ -1891,9 +1931,16 @@ function updateSpecCacheGoods(name, goodsId, patch) {
 async function onUnitCommit(index, value) {
   const row = sellRows[index];
   if (!row) return;
+  const wasPendingNoSpec = row.pendingNoSpec;
   row.unit = String(value || '').trim();
+  const currentGoods = row.goods_id ? findGoodsById(row.goods_id) : null;
+  if (currentGoods && String(currentGoods.spec || '').trim()) {
+    row.spec = String(currentGoods.spec || '').trim();
+  }
   row.history = historyForUnit(row, row.unit);
-  row.price = saleUnitPrice(row, row.unit);
+  if (row.goods_id) {
+    row.price = saleUnitPrice(row, row.unit);
+  }
   row.unitChanged = true;
   updatePriceCell(index);
   calcRowAmount(index);
@@ -1911,6 +1958,12 @@ async function onUnitCommit(index, value) {
     price: Number(row.price) || 0,
     detail: { row: auditRowSnapshot(row, index) }
   });
+  // 用户先点了“（无规格）”，单位是随后才填的：这里补做建档/挂商品，
+  // 否则这一行会一直只有品名、没有 goods_id，保存和打印时被过滤掉。
+  if (wasPendingNoSpec && row.unit && !row.goods_id && !row.specBusy) {
+    row.pendingNoSpec = false;
+    setTimeout(function () { commitSpecText(index); }, 0);
+  }
 }
 
 function priceForUnit(row, basePrice) {
@@ -1994,6 +2047,7 @@ async function selectProductName(index, name) {
   row.pname = name;
   row.pid = '';
   row.goods_id = null;
+  row.pendingNoSpec = false;
   row.stock_id = null;
   row.spec = '';
   row.unit = '';
@@ -2126,6 +2180,7 @@ function onSpecInput(index, value) {
   if (!row) return;
   const previous = row.spec;
   row.spec = value;
+  if (value !== previous) row.pendingNoSpec = false;
   if (row.goods_id && value !== previous) {
     row.goods_id = null;
     row.pid = '';
@@ -2235,6 +2290,7 @@ function chooseSpec(index, specText) {
   if (!item) {
     if (!String(specText || '').trim()) {
       row.spec = '';
+      row.pendingNoSpec = true;
       commitSpecText(index);
     }
     return;
@@ -2248,6 +2304,7 @@ function applySpecToRow(index, item) {
   if (!row) return;
   row.goods_id = Number(item.goods_id);
   row.pid = item.code || '';
+  row.pendingNoSpec = false;
   row.spec = item.spec || '';
   row.allowUnitEdit = !String(item.spec || '').trim();
   row.units = item.units || [];
@@ -2310,6 +2367,7 @@ function commitSpecText(index) {
   if (!spec) {
     if (row.goods_id) return;
     if (!String(row.unit || '').trim()) {
+      row.pendingNoSpec = true;
       toast('没有规格的新品，请先在“单位”里填写最小单位，如袋、件、kg', 'err');
       const unitInput = cellInput(index, 4);
       if (unitInput) { unitInput.focus(); unitInput.select && unitInput.select(); }
@@ -2342,6 +2400,7 @@ async function createSpec(index, specText) {
     return;
   }
   row.specBusy = true;
+  let typedPrice = row.price;
   try {
     const data = await api('/goods/spec', {
       method: 'POST',
@@ -2361,6 +2420,7 @@ async function createSpec(index, specText) {
       ? ('新品“' + label + '”已建档，自动编码 ' + goods.code)
       : ('使用已有商品，编码 ' + goods.code), 'ok');
     if (sellRows[index] !== row) return;
+    typedPrice = row.price;
     applySpecToRow(index, {
       goods_id: goods.id,
       code: goods.code,
@@ -2376,6 +2436,14 @@ async function createSpec(index, specText) {
       price: priceInfo ? priceInfo.price : null,
       history: priceInfo ? priceInfo.history : []
     });
+    // 用户在单位填完后可能已经先输了单价，建档返回不能把它清掉
+    if (typedPrice !== '' && typedPrice !== null && typedPrice !== undefined &&
+        Number(typedPrice) > 0 && sellRows[index] === row) {
+      row.price = typedPrice;
+      updatePriceCell(index);
+      calcRowAmount(index);
+    }
+    row.pendingNoSpec = false;
   } catch (err) {
     toast('新规格建档失败：' + err.message, 'err');
   } finally {
@@ -2564,9 +2632,7 @@ window.addEventListener('resize', function () {
   closeSpecSuggest();
   closePurchaseNameSuggest();
   closePurchaseSpecSuggest();
-  if (statBarChart) statBarChart.resize();
-  if (statTrendChart) statTrendChart.resize();
-  if (statPieChart) statPieChart.resize();
+  if (typeof resizeAnalyticsCharts === 'function') resizeAnalyticsCharts();
 });
 
 function applyGoodsToRow(index, goods, opts) {
@@ -3535,7 +3601,7 @@ function isOrderLocked() {
 
 function setSaleModeUI() {
   const isEdit = !!editingOrderId;
-  if (!isEdit) editingOrder = null;
+  if (!isEdit) { editingOrder = null; loadedOrderId = null; }
   const locked = isOrderLocked();
   $('salePageTitle').textContent = isEdit ? '销售订单详情' : '新增销售';
   $('salePageHint').textContent = isEdit
@@ -3580,38 +3646,22 @@ function setSaleModeUI() {
 }
 
 async function startEditOrder(orderId) {
+  orderLoading = true;
   try {
     const order = await api('/orders/' + orderId);
-    editingOrder = order;
-    editingOrderId = order.id;
-    switchPage('sale', true);
-    setMenuActive('orderList');
-    $('sellOrderNo').value = order.order_no || '';
-    $('sellCustomerInput').value = order.customer_name || '';
-    $('custNo').value = order.customer_no || '';
-    $('custAddr').value = order.customer_addr || '';
-    $('custTel').value = order.customer_tel || '';
-    $('sellDate').value = order.bill_date || todayStr();
-    $('sellReturn').checked = !!order.is_return;
-    $('billRemark').value = order.remark || '';
-    currentCustomer = {
-      id: order.user_id,
-      customer_no: order.customer_no,
-      name: order.customer_name,
-      addr: order.customer_addr,
-      tel: order.customer_tel
-    };
     priceMap = {};
     printPrefMap = {};
-    try { if (order.user_id) await loadCustomerPrices(order.user_id); } catch (err) { /* 价格加载失败不阻塞改单 */ }
+    // 先把客户价/打印记忆取回来，再一次性切换单据状态。
+    // 期间页面仍停留在上一张单，editingOrderId / sellRows 不会被拆开，避免“加载到一半时打印/保存把上一单明细写进这一单”。
+    try { if (order.user_id) await loadCustomerPrices(order.user_id, { customer_no: order.customer_no, name: order.customer_name }); } catch (err) { /* 价格加载失败不阻塞改单 */ }
     try { if (order.user_id) await loadCustomerPrintPrefs(order.user_id); } catch (err) { /* 打印记忆加载失败不阻塞改单 */ }
-    sellRows = (order.items || []).map(function (item) {
+    const nextRows = (order.items || []).map(function (item) {
       const goods = findGoodsById(item.goods_id);
       return {
         goods_id: item.goods_id,
         pid: item.goods_code || '',
         pname: item.goods_name || '',
-        spec: item.spec || '',
+        spec: (goods && goods.spec) ? goods.spec : (item.spec || ''),
         unit: item.unit || '',
         units: goods ? (goods.units || []) : [],
         baseUnit: goods ? (goods.base_unit || goods.unit || '') : '',
@@ -3631,10 +3681,33 @@ async function startEditOrder(orderId) {
         defaultPrice: goods ? goods.default_price : null
       };
     });
-    sellRows.forEach(function (row) {
+    nextRows.forEach(function (row) {
       if (row.goods_id) row.history = historyForUnit(row, row.unit);
     });
-    if (!sellRows.length) sellRows = [newRow()];
+    if (!nextRows.length) nextRows.push(newRow());
+
+    // 所有数据就绪后再原子切换当前单据，避免“单号已是新单、明细还是上一单”的中间状态。
+    editingOrder = order;
+    editingOrderId = order.id;
+    sellRows = nextRows;
+    loadedOrderId = order.id;
+    switchPage('sale', true);
+    setMenuActive('orderList');
+    $('sellOrderNo').value = order.order_no || '';
+    $('sellCustomerInput').value = order.customer_name || '';
+    $('custNo').value = order.customer_no || '';
+    $('custAddr').value = order.customer_addr || '';
+    $('custTel').value = order.customer_tel || '';
+    $('sellDate').value = order.bill_date || todayStr();
+    $('sellReturn').checked = !!order.is_return;
+    $('billRemark').value = order.remark || '';
+    currentCustomer = {
+      id: order.user_id,
+      customer_no: order.customer_no,
+      name: order.customer_name,
+      addr: order.customer_addr,
+      tel: order.customer_tel
+    };
     renderSellTable();
     auditOrder('edit_loaded', {
       detail: {
@@ -3647,12 +3720,15 @@ async function startEditOrder(orderId) {
     setSaleModeUI();
   } catch (err) {
     toast('加载订单失败：' + err.message, 'err');
+  } finally {
+    orderLoading = false;
   }
 }
 
 function exitOrderEdit() {
   editingOrder = null;
   editingOrderId = null;
+  loadedOrderId = null;
   $('sellCustomerInput').disabled = false;
   $('custAddr').readOnly = false;
   $('custTel').readOnly = false;
@@ -3706,11 +3782,70 @@ async function adoptLegacyBaseUnit(row, rowNo, isPurchase) {
   }
 }
 
+function compactGoodsText(value) {
+  return String(value || '').replace(/\s+/g, '').trim().toLowerCase();
+}
+
+function exactGoodsForRow(row) {
+  const name = compactGoodsText(row && row.pname);
+  if (!name) return null;
+  let matches = goodsList.filter(function (g) { return compactGoodsText(g.name) === name; });
+  const spec = compactGoodsText(row && row.spec);
+  if (spec) {
+    matches = matches.filter(function (g) { return compactGoodsText(g.spec) === spec; });
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function adoptGoodsIdentity(row, goods) {
+  row.goods_id = goods.id;
+  row.pid = goods.code;
+  row.pname = goods.name;
+  if (!String(row.spec || '').trim()) row.spec = goods.spec || '';
+  row.units = goods.units || [];
+  row.baseUnit = goods.base_unit || goods.unit || '';
+  row.allowUnitEdit = !String(goods.spec || '').trim();
+  if (!String(row.unit || '').trim()) row.unit = goods.default_sale_unit || row.baseUnit;
+}
+
+/* 保存/打印前把“只输了品名、没点下拉”的行做最后一次兜底：
+   能按品名+规格精确匹配的唯一商品就自动挂上；仍然匹配不了就明确拦住，绝不静默丢行。 */
+function resolveDraftRowsBeforeSave() {
+  const problems = [];
+  let changed = false;
+  sellRows.forEach(function (row, index) {
+    const hasText = String(row.pname || '').trim() || String(row.pid || '').trim();
+    if (!hasText) return;
+    if (!row.pid && row.goods_id) {
+      const byId = findGoodsById(row.goods_id);
+      if (byId) { adoptGoodsIdentity(row, byId); changed = true; }
+    }
+    if (!row.pid) {
+      const exact = exactGoodsForRow(row);
+      if (exact) { adoptGoodsIdentity(row, exact); changed = true; }
+    }
+    if (!row.pid || !(Number(row.qty) > 0) || !(Number(row.price) > 0)) {
+      problems.push({
+        row_index: index,
+        row_no: index + 1,
+        name: String(row.pname || row.pid || '').trim() || '空品名'
+      });
+    }
+  });
+  if (changed) renderSellTable();
+  return problems;
+}
+
 async function saveSellOrder(opts) {
   opts = opts || {};
   const keepPage = !!opts.keepPage;
   const silent = !!opts.silent;
   const silentUI = !!opts.silentUI;
+  if (orderLoading) { toast('订单正在加载，请稍候再保存', 'err'); return null; }
+  if (editingOrderId && loadedOrderId !== editingOrderId) {
+    toast('订单明细尚未加载完成，已阻止保存，请重新打开该单据', 'err');
+    return null;
+  }
   const wasEditing = !!editingOrderId;
   if (editingOrderId && isOrderLocked()) return null;
   const customerName = $('sellCustomerInput').value.trim() || (opts.allowWalkIn ? '散客' : '');
@@ -3718,6 +3853,19 @@ async function saveSellOrder(opts) {
   const matchedCustomer = currentCustomer || customers.find(function (c) {
     return String(c.customer_no) === customerName || c.name === customerName;
   }) || null;
+  const unresolvedRows = resolveDraftRowsBeforeSave();
+  if (unresolvedRows.length) {
+    const names = unresolvedRows.slice(0, 3).map(function (p) {
+      return '第' + p.row_no + '行「' + p.name + '」';
+    }).join('、');
+    const more = unresolvedRows.length > 3 ? ' 等 ' + unresolvedRows.length + ' 行' : '';
+    auditOrder('save_blocked', {
+      detail: { reason: 'unresolved_or_incomplete_rows', rows: unresolvedRows }
+    });
+    await flushOrderAudit();
+    toast(names + more + ' 还没有选定具体商品/规格或缺少数量、单价，已阻止保存和打印，请从品名下拉里选择。', 'err');
+    return null;
+  }
   const validRows = sellRows.filter(function (row) {
     return row.pid && Number(row.qty) > 0 && Number(row.price) > 0;
   });
@@ -3745,7 +3893,7 @@ async function saveSellOrder(opts) {
       goods_id: row.goods_id || null,
       goods_code: row.pid,
       goods_name: row.pname,
-      spec: row.spec,
+      spec: goodsMasterSpec(row),
       unit: row.unit,
       qty: Number(row.qty),
       price: Number(row.price),
@@ -3782,6 +3930,7 @@ async function saveSellOrder(opts) {
         }
       });
       editingOrder = updated || editingOrder;
+      loadedOrderId = editingOrderId;
       auditOrder('save_result', { detail: { ok: true, mode: 'edit', remote: updated } });
       await flushOrderAudit();
       if (!silent) toast('订单修改已保存，金额 ￥' + money(updated.total_amount), 'ok');
@@ -3812,6 +3961,7 @@ async function saveSellOrder(opts) {
       // 打印前自动保存：保留当前单据页面，转为已保存订单，避免重复保存
       editingOrderId = order.id;
       editingOrder = order;
+      loadedOrderId = order.id;
       $('sellOrderNo').value = order.order_no || $('sellOrderNo').value;
       if (!silent) toast('单据已保存，金额 ￥' + money(order.total_amount), 'ok');
       if (!silentUI) setSaleModeUI();
@@ -4821,6 +4971,7 @@ function commitPurchaseSpec(index) {
   if (!spec) {
     if (row.goods_id) return Promise.resolve();
     if (!String(row.unit || '').trim()) {
+      row.pendingNoSpec = true;
       toast('没有规格的新品，请先在“单位”里填写最小单位，如袋、件、kg', 'err');
       const tr = $('purchaseTableBody') && $('purchaseTableBody').rows[index];
       const unitInput = tr && tr.cells[4] ? tr.cells[4].querySelector('input') : null;
@@ -5321,721 +5472,7 @@ async function clearDateMemo(all) {
   }
 }
 
-/* ==================== 经营统计 ==================== */
-function initStatPage() {
-  renderStatGoodsChips();
-  renderStatCustomerChips();
-  bindStatPickers();
-  if ($('statFrom') && !$('statFrom').value) {
-    const now = new Date();
-    $('statFrom').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-01';
-    $('statTo').value = todayStr();
-  }
-  if (!$('statType').dataset.bound) {
-    ['statType', 'statTarget', 'statGran', 'statSnapshot'].forEach(function (id) {
-      $(id).addEventListener('change', function () {
-        if (id === 'statGran') alignStatDates();
-        if (id === 'statType' && $('statTrendMetric')) $('statTrendMetric').value = $('statType').value;
-        loadStatSummary();
-      });
-    });
-    $('statType').dataset.bound = '1';
-  }
-  if ($('statTrendMetric')) $('statTrendMetric').value = $('statType').value;
-  loadStatSummary();
-}
-
-function statGoodsLabel(id) {
-  const goods = goodsList.find(function (g) { return String(g.id) === String(id); });
-  return goods ? (goods.code + ' ' + goods.name) : String(id);
-}
-
-function statCustomerLabel(no) {
-  const customer = customers.find(function (c) { return String(c.customer_no) === String(no); });
-  return customer ? (customer.customer_no + ' ' + customer.name) : String(no);
-}
-
-function renderStatGoodsChips() {
-  const wrap = $('statGoodsChips');
-  if (!wrap) return;
-  wrap.innerHTML = statGoodsIds.map(function (id) {
-    return '<span class="inline-flex items-center gap-1 bg-blue-50 text-primaryBlue border border-blue-200 rounded px-1.5 py-0.5 text-xs">' +
-      esc(statGoodsLabel(id)) +
-      '<button type="button" class="text-gray-500 hover:text-red-500" title="移除" onclick="removeStatGoods(\'' + esc(String(id)) + '\')">×</button></span>';
-  }).join('');
-}
-
-function renderStatCustomerChips() {
-  const wrap = $('statCustomerChips');
-  if (!wrap) return;
-  wrap.innerHTML = statCustomerNos.map(function (no) {
-    return '<span class="inline-flex items-center gap-1 bg-blue-50 text-primaryBlue border border-blue-200 rounded px-1.5 py-0.5 text-xs">' +
-      esc(statCustomerLabel(no)) +
-      '<button type="button" class="text-gray-500 hover:text-red-500" title="移除" onclick="removeStatCustomer(\'' + esc(String(no)) + '\')">×</button></span>';
-  }).join('');
-}
-
-function hideStatGoodsMenu() {
-  const menu = $('statGoodsMenu');
-  if (menu) menu.classList.add('hidden');
-}
-
-function hideStatCustomerMenu() {
-  const menu = $('statCustomerMenu');
-  if (menu) menu.classList.add('hidden');
-}
-
-function openStatGoodsMenu() {
-  const menu = $('statGoodsMenu');
-  const input = $('statGoodsSearch');
-  if (!menu || !input) return;
-  const query = input.value.trim().toLowerCase();
-  const matches = goodsList.filter(function (g) {
-    if (statGoodsIds.indexOf(String(g.id)) >= 0) return false;
-    if (!query) return true;
-    return [g.code, g.name, g.spec].join(' ').toLowerCase().indexOf(query) >= 0;
-  }).slice(0, 30);
-  menu.innerHTML = matches.length ? matches.map(function (g) {
-    return '<button type="button" data-goods-id="' + g.id + '" onmousedown="event.preventDefault()" onclick="pickStatGoods(\'' + g.id + '\')" class="block w-full text-left px-2 py-1.5 hover:bg-blue-50 border-b border-gray-100 last:border-0">' +
-      '<span class="font-mono text-primaryBlue text-xs mr-1">' + esc(g.code) + '</span>' + esc(g.name) +
-      (g.spec ? '<span class="text-gray-400 text-xs ml-1">' + esc(g.spec) + '</span>' : '') +
-      '</button>';
-  }).join('') : '<div class="px-2 py-2 text-gray-400">没有匹配的商品</div>';
-  menu.classList.remove('hidden');
-}
-
-function openStatCustomerMenu() {
-  const menu = $('statCustomerMenu');
-  const input = $('statCustomerSearch');
-  if (!menu || !input) return;
-  const query = input.value.trim().toLowerCase();
-  const matches = customers.filter(function (c) {
-    if (statCustomerNos.indexOf(String(c.customer_no)) >= 0) return false;
-    if (!query) return true;
-    return [c.customer_no, c.name, c.tel, c.addr].join(' ').toLowerCase().indexOf(query) >= 0;
-  }).slice(0, 30);
-  menu.innerHTML = matches.length ? matches.map(function (c) {
-    return '<button type="button" data-customer-no="' + c.customer_no + '" onmousedown="event.preventDefault()" onclick="pickStatCustomer(\'' + c.customer_no + '\')" class="block w-full text-left px-2 py-1.5 hover:bg-blue-50 border-b border-gray-100 last:border-0">' +
-      '<span class="font-mono text-primaryBlue text-xs mr-1">' + esc(c.customer_no) + '</span>' + esc(c.name) +
-      '</button>';
-  }).join('') : '<div class="px-2 py-2 text-gray-400">没有匹配的客户</div>';
-  menu.classList.remove('hidden');
-}
-
-function pickStatGoods(id) {
-  const value = String(id);
-  if (statGoodsIds.indexOf(value) < 0) statGoodsIds.push(value);
-  const input = $('statGoodsSearch');
-  if (input) input.value = '';
-  hideStatGoodsMenu();
-  renderStatGoodsChips();
-  loadStatSummary();
-}
-
-function removeStatGoods(id) {
-  statGoodsIds = statGoodsIds.filter(function (value) { return value !== String(id); });
-  renderStatGoodsChips();
-  loadStatSummary();
-}
-
-function pickStatCustomer(no) {
-  const value = String(no);
-  if (statCustomerNos.indexOf(value) < 0) statCustomerNos.push(value);
-  const input = $('statCustomerSearch');
-  if (input) input.value = '';
-  hideStatCustomerMenu();
-  renderStatCustomerChips();
-  loadStatSummary();
-}
-
-function removeStatCustomer(no) {
-  statCustomerNos = statCustomerNos.filter(function (value) { return value !== String(no); });
-  renderStatCustomerChips();
-  loadStatSummary();
-}
-
-function bindStatPickers() {
-  const goodsInput = $('statGoodsSearch');
-  const customerInput = $('statCustomerSearch');
-  if (goodsInput && !goodsInput.dataset.bound) {
-    goodsInput.addEventListener('input', openStatGoodsMenu);
-    goodsInput.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        const menu = $('statGoodsMenu');
-        const first = menu && !menu.classList.contains('hidden') ? menu.querySelector('[data-goods-id]') : null;
-        if (first) pickStatGoods(first.dataset.goodsId);
-      } else if (event.key === 'Escape') {
-        hideStatGoodsMenu();
-      }
-    });
-    goodsInput.addEventListener('blur', function () { setTimeout(hideStatGoodsMenu, 150); });
-    goodsInput.dataset.bound = '1';
-  }
-  if (customerInput && !customerInput.dataset.bound) {
-    customerInput.addEventListener('input', openStatCustomerMenu);
-    customerInput.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        const menu = $('statCustomerMenu');
-        const first = menu && !menu.classList.contains('hidden') ? menu.querySelector('[data-customer-no]') : null;
-        if (first) pickStatCustomer(first.dataset.customerNo);
-      } else if (event.key === 'Escape') {
-        hideStatCustomerMenu();
-      }
-    });
-    customerInput.addEventListener('blur', function () { setTimeout(hideStatCustomerMenu, 150); });
-    customerInput.dataset.bound = '1';
-  }
-}
-
-function localDate(d) {
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-}
-
-function alignStatDates() {
-  const gran = $('statGran').value;
-  const start = $('statFrom').value ? new Date($('statFrom').value + 'T00:00:00') : new Date();
-  if (gran === 'week') {
-    const day = start.getDay() || 7;
-    const monday = new Date(start);
-    monday.setDate(start.getDate() - day + 1);
-    const sunday = new Date(monday);
-    sunday.setDate(monday.getDate() + 6);
-    $('statFrom').value = localDate(monday);
-    $('statTo').value = localDate(sunday);
-  } else if (gran === 'month') {
-    $('statFrom').value = start.getFullYear() + '-' + String(start.getMonth() + 1).padStart(2, '0') + '-01';
-    const last = new Date(start.getFullYear(), start.getMonth() + 1, 0);
-    $('statTo').value = localDate(last);
-  }
-}
-
-function statSelectedValues(id) {
-  if (id === 'statGoods') return statGoodsIds.join(',');
-  if (id === 'statCustomers') return statCustomerNos.join(',');
-  const el = $(id);
-  return el ? Array.from(el.selectedOptions || []).map(function (o) { return o.value; }).join(',') : '';
-}
-
-function statQuery(targetId) {
-  return buildQuery({
-    stat_target: $('statTarget').value,
-    stat_type: $('statType').value,
-    time_gran: $('statGran').value,
-    start_date: $('statFrom').value,
-    end_date: $('statTo').value,
-    goods_ids: statSelectedValues('statGoods'),
-    customer_ids: statSelectedValues('statCustomers'),
-    profit_type: $('statSnapshot').checked ? 'snapshot' : 'latest',
-    top_n: 0,
-    target_id: targetId || ''
-  });
-}
-
-async function loadStatSummary() {
-  statTablePage = 1;
-  statTableSortKey = 'time_label';
-  statTableSortDir = -1;
-  $('statHint').textContent = '加载中…';
-  try {
-    const data = await api('/stat/summary?' + statQuery(''));
-    statRows = data.list || [];
-    const missingRows = statRows.filter(function (r) { return Number(r.cost_missing_count) > 0; });
-    const filterParts = [];
-    if (statGoodsIds.length) filterParts.push('商品 ' + statGoodsIds.map(statGoodsLabel).join('、'));
-    if (statCustomerNos.length) filterParts.push('客户 ' + statCustomerNos.map(statCustomerLabel).join('、'));
-    $('statHint').textContent = '共 ' + statRows.length + ' 行 · 当前按' + ($('statSnapshot').checked ? '快照' : '最新核算') + '成本' +
-      (missingRows.length ? ' · 成本缺失 ' + missingRows.length + ' 行、营业额 ￥' + money(missingRows.reduce(function (s, r) { return s + (Number(r.turnover) || 0); }, 0)) + ' 未计入利润，请补录进货/期初成本' : '') +
-      (filterParts.length ? ' · 已筛选：' + filterParts.join('；') : '');
-    renderStatChart();
-    renderStatTable();
-    loadStatPie();
-    if (statSelectedTarget && statRows.some(function (r) { return String(r.id) === String(statSelectedTarget); })) {
-      await loadStatTrend(statSelectedTarget);
-    } else {
-      statSelectedTarget = '';
-      statTrendRows = [];
-      if (statTrendChart) statTrendChart.clear();
-      renderStatTrendChart();
-    }
-  } catch (err) {
-    $('statHint').textContent = err.message;
-    toast(err.message, 'err');
-  }
-}
-
-function statAggregated() {
-  const metric = $('statType').value;
-  const map = {};
-  statRows.forEach(function (row) {
-    const key = String(row.id);
-    if (!map[key]) map[key] = { id: row.id, name: row.name, qty: 0, turnover: 0, profit: 0 };
-    map[key].qty += Number(row.qty) || 0;
-    map[key].turnover += Number(row.turnover) || 0;
-    map[key].profit += Number(row.profit) || 0;
-  });
-  return Object.values(map).sort(function (a, b) { return b[metric] - a[metric]; });
-}
-
-function renderStatChart() {
-  if (!window.echarts) return;
-  if (!statBarChart) statBarChart = echarts.init($('statBarChart'));
-  const metric = $('statType').value;
-  let rows = statAggregated();
-  const sort = $('statSort').value;
-  if (sort === 'amount_asc') rows.sort(function (a, b) { return a[metric] - b[metric]; });
-  else if (sort === 'name_asc') rows.sort(function (a, b) { return String(a.name).localeCompare(String(b.name), 'zh-CN'); });
-  else rows.sort(function (a, b) { return b[metric] - a[metric]; });
-  rows = rows.slice(0, 20).reverse();
-  statBarChart.setOption({
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    grid: { left: 10, right: 70, top: 10, bottom: 10, containLabel: true },
-    xAxis: { type: 'value' },
-    yAxis: { type: 'category', data: rows.map(function (r) { return r.name; }) },
-    series: [{
-      type: 'bar',
-      data: rows.map(function (r) { return Math.round(Number(r[metric]) * 100) / 100; }),
-      itemStyle: { color: metric === 'profit' ? '#16a34a' : '#2488c8' },
-      label: { show: true, position: 'right', formatter: function (p) { return '￥' + money(p.value); } },
-      barMaxWidth: 22
-    }]
-  }, true);
-  statBarChart.off('click');
-  statBarChart.on('click', function (params) {
-    const row = rows[params.dataIndex];
-    if (row) {
-      statSelectedTarget = row.id;
-      loadStatTrend(row.id);
-    }
-  });
-}
-
-async function loadStatTrend(targetId) {
-  try {
-    const data = await api('/stat/trend?' + statQuery(targetId));
-    statTrendRows = data.list || [];
-    renderStatTrendChart();
-  } catch (err) {
-    toast(err.message, 'err');
-  }
-}
-
-const STAT_CHART_COLORS = ['#2488c8', '#16a34a', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2',
-  '#ea580c', '#4d7c0f', '#be185d', '#475569', '#a16207', '#0f766e'];
-
-function statTrendMetric() {
-  return $('statTrendMetric') && $('statTrendMetric').value === 'profit' ? 'profit' : 'turnover';
-}
-
-function statTrendExtra() {
-  return $('statTrendExtra') ? $('statTrendExtra').value : 'none';
-}
-
-function statLabelsOn() {
-  return !!($('statTrendLabels') && $('statTrendLabels').checked);
-}
-
-function renderStatCharts() {
-  renderStatTrendChart();
-  renderStatPieChart();
-}
-
-function statTrendGoods(rows, metric) {
-  const map = {};
-  rows.forEach(function (row) {
-    (row.details || []).forEach(function (item) {
-      const key = String(item.goods_id);
-      if (!map[key]) map[key] = { goods_id: item.goods_id, goods_name: item.goods_name, total: 0, sortTurnover: 0 };
-      map[key].total += Number(item[metric]) || 0;
-      map[key].sortTurnover += Number(item.turnover) || 0;
-    });
-  });
-  return Object.values(map).sort(function (a, b) {
-    return b.sortTurnover - a.sortTurnover || String(a.goods_name).localeCompare(String(b.goods_name), 'zh-CN');
-  });
-}
-
-function statChartValue(value, percent) {
-  const number = Number(value) || 0;
-  return percent ? number.toFixed(2) + '%' : '￥' + money(number);
-}
-
-function renderStatTrendChart() {
-  if (!window.echarts) return;
-  if (!statTrendChart) statTrendChart = echarts.init($('statTrendChart'));
-  const summary = $('statTrendSummary');
-  if (!statTrendRows.length) {
-    statTrendChart.clear();
-    if (summary) summary.textContent = statSelectedTarget ? '暂无趋势数据' : '请点击上方条形图选择商品或客户查看趋势分析';
-    return;
-  }
-  const metric = statTrendMetric();
-  const metricLabel = metric === 'profit' ? '利润' : '营业额';
-  const extra = statTrendExtra();
-  const labels = statLabelsOn();
-  const periods = statTrendRows.map(function (row) { return row.time_label; });
-  const goods = statTrendGoods(statTrendRows, metric);
-  const series = [];
-
-  goods.forEach(function (item, index) {
-    const color = STAT_CHART_COLORS[index % STAT_CHART_COLORS.length];
-    series.push({
-      name: item.goods_name || ('商品' + item.goods_id),
-      type: 'line',
-      smooth: true,
-      symbol: 'circle',
-      symbolSize: 6,
-      connectNulls: false,
-      lineStyle: { width: 2, color: color },
-      itemStyle: { color: color },
-      data: statTrendRows.map(function (row) {
-        const detail = (row.details || []).find(function (d) { return String(d.goods_id) === String(item.goods_id); });
-        return detail ? Number(detail[metric]) || 0 : 0;
-      }),
-      label: {
-        show: labels,
-        position: 'top',
-        fontSize: 10,
-        color: color,
-        formatter: function (p) { return statChartValue(p.value, false); }
-      }
-    });
-  });
-
-  if (extra === 'cost') {
-    goods.forEach(function (item, index) {
-      const color = STAT_CHART_COLORS[index % STAT_CHART_COLORS.length];
-      series.push({
-        name: (item.goods_name || ('商品' + item.goods_id)) + '成本',
-        type: 'line',
-        smooth: true,
-        symbol: 'none',
-        lineStyle: { width: 1.2, type: 'dashed', color: color, opacity: 0.6 },
-        itemStyle: { color: color },
-        data: statTrendRows.map(function (row) {
-          const detail = (row.details || []).find(function (d) { return String(d.goods_id) === String(item.goods_id); });
-          return detail ? Number(detail.cost) || 0 : 0;
-        }),
-        label: {
-          show: labels,
-          position: 'bottom',
-          fontSize: 10,
-          color: color,
-          formatter: function (p) { return statChartValue(p.value, false); }
-        }
-      });
-    });
-    series.push({
-      name: '总成本',
-      type: 'line',
-      smooth: true,
-      symbol: 'diamond',
-      symbolSize: 8,
-      z: 12,
-      lineStyle: { width: 3.5, type: 'dashed', color: '#111827' },
-      itemStyle: { color: '#111827' },
-      data: statTrendRows.map(function (row) { return Number(row.cost) || 0; }),
-      label: {
-        show: labels,
-        position: 'bottom',
-        fontSize: 10,
-        color: '#111827',
-        formatter: function (p) { return statChartValue(p.value, false); }
-      }
-    });
-  }
-
-  if (extra === 'margin') {
-    goods.forEach(function (item, index) {
-      const color = STAT_CHART_COLORS[index % STAT_CHART_COLORS.length];
-      series.push({
-        name: (item.goods_name || ('商品' + item.goods_id)) + '毛利率',
-        type: 'line',
-        smooth: true,
-        symbol: 'none',
-        yAxisIndex: 1,
-        lineStyle: { width: 1.2, type: 'dashed', color: color, opacity: 0.7 },
-        itemStyle: { color: color },
-        data: statTrendRows.map(function (row) {
-          const detail = (row.details || []).find(function (d) { return String(d.goods_id) === String(item.goods_id); });
-          return detail ? Number(detail.margin) || 0 : 0;
-        }),
-        label: {
-          show: labels,
-          position: 'bottom',
-          fontSize: 10,
-          color: color,
-          formatter: function (p) { return statChartValue(p.value, true); }
-        }
-      });
-    });
-    series.push({
-      name: '总毛利率',
-      type: 'line',
-      smooth: true,
-      symbol: 'diamond',
-      symbolSize: 8,
-      yAxisIndex: 1,
-      z: 13,
-      lineStyle: { width: 3.5, type: 'dashed', color: '#dc2626' },
-      itemStyle: { color: '#dc2626' },
-      data: statTrendRows.map(function (row) { return Number(row.margin) || 0; }),
-      label: {
-        show: labels,
-        position: 'top',
-        fontSize: 10,
-        color: '#dc2626',
-        formatter: function (p) { return statChartValue(p.value, true); }
-      }
-    });
-  }
-
-  series.push({
-    name: '总计' + metricLabel,
-    type: 'line',
-    smooth: true,
-    symbol: 'diamond',
-    symbolSize: 9,
-    z: 20,
-    lineStyle: { width: 4.5, color: '#111827' },
-    itemStyle: { color: '#111827' },
-    data: statTrendRows.map(function (row) { return Number(row[metric]) || 0; }),
-    label: {
-      show: labels,
-      position: 'top',
-      fontSize: 11,
-      fontWeight: 'bold',
-      color: '#111827',
-      formatter: function (p) { return statChartValue(p.value, false); }
-    }
-  });
-
-  const yAxis = [{ type: 'value', name: '金额（元）', axisLabel: { formatter: function (v) { return money(v); } } }];
-  if (extra === 'margin') {
-    yAxis.push({ type: 'value', name: '毛利率（%）', axisLabel: { formatter: function (v) { return v + '%'; } }, splitLine: { show: false } });
-  }
-
-  statTrendChart.setOption({
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'line' },
-      formatter: function (params) {
-        if (!params || !params.length) return '';
-        const lines = ['<b>' + esc(params[0].axisValue) + '</b>'];
-        params.slice().sort(function (a, b) {
-          const at = a.seriesName.indexOf('总计') === 0 ? 0 : 1;
-          const bt = b.seriesName.indexOf('总计') === 0 ? 0 : 1;
-          return at - bt;
-        }).forEach(function (p) {
-          const percent = p.seriesName.indexOf('毛利率') >= 0;
-          const value = percent ? statChartValue(p.value, true) : statChartValue(p.value, false);
-          lines.push(p.marker + esc(p.seriesName) + ': ' + value);
-        });
-        return lines.join('<br/>');
-      }
-    },
-    legend: {
-      type: 'scroll',
-      orient: 'vertical',
-      right: 6,
-      top: 42,
-      bottom: 12,
-      itemWidth: 14,
-      itemGap: 8,
-      textStyle: { fontSize: 10 },
-      formatter: function (name) { return name.length > 10 ? name.slice(0, 10) + '…' : name; },
-      data: series.map(function (s) { return s.name; })
-    },
-    grid: { left: 12, right: extra === 'margin' ? 190 : 170, top: 40, bottom: 16, containLabel: true },
-    xAxis: { type: 'category', boundaryGap: false, data: periods },
-    yAxis: yAxis,
-    series: series
-  }, true);
-
-  const totalTurnover = statTrendRows.reduce(function (sum, row) { return sum + (Number(row.turnover) || 0); }, 0);
-  const totalProfit = statTrendRows.reduce(function (sum, row) { return sum + (Number(row.profit) || 0); }, 0);
-  const totalCost = statTrendRows.reduce(function (sum, row) { return sum + (Number(row.cost) || 0); }, 0);
-  const totalMargin = totalTurnover ? totalProfit / totalTurnover * 100 : 0;
-  if (summary) {
-    summary.innerHTML =
-      '<span class="mr-4">总计营业额 <b class="text-gray-800">￥' + money(totalTurnover) + '</b></span>' +
-      '<span class="mr-4">总计利润 <b class="text-green-700">￥' + money(totalProfit) + '</b></span>' +
-      '<span class="mr-4">总计毛利率 <b class="text-red-600">' + totalMargin.toFixed(2) + '%</b></span>' +
-      '<span class="mr-4">总成本 <b class="text-gray-800">￥' + money(totalCost) + '</b></span>' +
-      '<span>商品数 <b class="text-gray-800">' + goods.length + '</b>（单品毛利率可切换“附加曲线 → 毛利率”查看）</span>';
-  }
-}
-
-async function loadStatPie() {
-  if (!window.echarts) return;
-  try {
-    const params = {
-      stat_target: 'customer',
-      stat_type: 'turnover',
-      time_gran: $('statGran').value,
-      start_date: $('statFrom').value,
-      end_date: $('statTo').value,
-      goods_ids: statSelectedValues('statGoods'),
-      customer_ids: '',
-      profit_type: 'latest',
-      top_n: 0
-    };
-    const data = await api('/stat/summary?' + buildQuery(params));
-    const grouped = {};
-    (data.list || []).forEach(function (row) {
-      const key = String(row.id);
-      if (!grouped[key]) grouped[key] = { name: row.name || ('客户' + key), turnover: 0 };
-      grouped[key].turnover += Number(row.turnover) || 0;
-    });
-    let rows = Object.values(grouped).filter(function (row) { return row.turnover > 0; })
-      .sort(function (a, b) { return b.turnover - a.turnover; });
-    if (rows.length > 10) {
-      const rest = rows.slice(10).reduce(function (sum, row) { return sum + row.turnover; }, 0);
-      rows = rows.slice(0, 10);
-      if (rest > 0) rows.push({ name: '其他客户', turnover: rest });
-    }
-    statPieData = rows;
-    renderStatPieChart();
-  } catch (err) {
-    statPieData = [];
-    renderStatPieChart();
-  }
-}
-
-function renderStatPieChart() {
-  if (!window.echarts || !$('statPieChart')) return;
-  if (!statPieChart) statPieChart = echarts.init($('statPieChart'));
-  const labels = statLabelsOn();
-  if (!statPieData.length) {
-    statPieChart.clear();
-    statPieChart.setOption({
-      title: { text: '暂无营业额数据', left: 'center', top: 'middle', textStyle: { color: '#9ca3af', fontSize: 13, fontWeight: 'normal' } }
-    }, true);
-    return;
-  }
-  statPieChart.setOption({
-    color: STAT_CHART_COLORS,
-    tooltip: {
-      trigger: 'item',
-      formatter: function (p) {
-        const percent = p.percent === undefined ? 0 : p.percent;
-        return esc(p.name) + '<br/>营业额：￥' + money(p.value) + '<br/>占比：' + Number(percent).toFixed(2) + '%';
-      }
-    },
-    legend: { type: 'scroll', bottom: 0, left: 8, right: 8, textStyle: { fontSize: 10 } },
-    series: [{
-      name: '客户营业额',
-      type: 'pie',
-      radius: ['34%', '62%'],
-      center: ['50%', '44%'],
-      avoidLabelOverlap: true,
-      itemStyle: { borderColor: '#fff', borderWidth: 1 },
-      label: {
-        show: labels,
-        fontSize: 10,
-        formatter: function (p) { return p.name + '\n' + Number(p.percent).toFixed(2) + '%'; }
-      },
-      labelLine: { show: labels },
-      data: statPieData.map(function (row) { return { name: row.name, value: row.turnover }; })
-    }]
-  }, true);
-}
-
-function statColumns() {
-  const target = $('statTarget').value;
-  if (target === 'customer') {
-    return [
-      { key: 'time_label', label: '统计周期' },
-      { key: 'name', label: '客户名称' },
-      { key: 'order_count', label: '订单数' },
-      { key: 'turnover', label: '营业额' },
-      { key: 'profit', label: '利润' }
-    ];
-  }
-  if (target === 'customer_goods') {
-    return [
-      { key: 'time_label', label: '统计周期' },
-      { key: 'customer_name', label: '客户名称' },
-      { key: 'goods_name', label: '商品名称' },
-      { key: 'qty', label: '数量' },
-      { key: 'turnover', label: '营业额' },
-      { key: 'profit', label: '利润' }
-    ];
-  }
-  return [
-    { key: 'time_label', label: '统计周期' },
-    { key: 'code', label: '商品编码' },
-    { key: 'name', label: '商品名称' },
-    { key: 'qty', label: '数量' },
-    { key: 'turnover', label: '营业额' },
-    { key: 'profit', label: '利润' }
-  ];
-}
-
-function sortStatTable(key) {
-  if (statTableSortKey === key) statTableSortDir = -statTableSortDir;
-  else { statTableSortKey = key; statTableSortDir = 1; }
-  statTablePage = 1;
-  renderStatTable();
-}
-
-function renderStatTable() {
-  const cols = statColumns();
-  const head = $('statTableHead');
-  const body = $('statTableBody');
-  head.innerHTML = '<tr>' + cols.map(function (col) {
-    const arrow = statTableSortKey === col.key ? (statTableSortDir > 0 ? ' ▲' : ' ▼') : '';
-    return '<th class="border px-2 py-2 cursor-pointer select-none" onclick="sortStatTable(\'' + col.key + '\')">' + col.label + arrow + '</th>';
-  }).join('') + '</tr>';
-  if (!statRows.length) {
-    body.innerHTML = '<tr><td colspan="' + cols.length + '" class="text-center text-gray-400 py-6">暂无数据</td></tr>';
-    $('statPager').innerHTML = '';
-    return;
-  }
-  const sorted = statRows.slice().sort(function (a, b) {
-    const av = a[statTableSortKey];
-    const bv = b[statTableSortKey];
-    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * statTableSortDir;
-    return String(av === undefined ? '' : av).localeCompare(String(bv === undefined ? '' : bv), 'zh-CN') * statTableSortDir;
-  });
-  const pages = Math.max(1, Math.ceil(sorted.length / statPageSize));
-  statTablePage = Math.min(Math.max(1, statTablePage), pages);
-  const pageRows = sorted.slice((statTablePage - 1) * statPageSize, statTablePage * statPageSize);
-  body.innerHTML = pageRows.map(function (row) {
-    return '<tr class="border-b">' + cols.map(function (col) {
-      let value = row[col.key];
-      if (col.key === 'turnover' || col.key === 'profit') value = money(value);
-      return '<td class="border px-2 py-1">' + esc(value) + '</td>';
-    }).join('') + '</tr>';
-  }).join('');
-  $('statPager').innerHTML =
-    '<span>共 ' + sorted.length + ' 行，第 ' + statTablePage + '/' + pages + ' 页</span>' +
-    '<button onclick="statTablePage=1;renderStatTable()" class="border rounded px-2 py-0.5" ' + (statTablePage <= 1 ? 'disabled' : '') + '>首页</button>' +
-    '<button onclick="statTablePage=Math.max(1,statTablePage-1);renderStatTable()" class="border rounded px-2 py-0.5" ' + (statTablePage <= 1 ? 'disabled' : '') + '>上一页</button>' +
-    '<button onclick="statTablePage=Math.min(' + pages + ',statTablePage+1);renderStatTable()" class="border rounded px-2 py-0.5" ' + (statTablePage >= pages ? 'disabled' : '') + '>下一页</button>' +
-    '<button onclick="statTablePage=' + pages + ';renderStatTable()" class="border rounded px-2 py-0.5" ' + (statTablePage >= pages ? 'disabled' : '') + '>末页</button>';
-}
-
-function exportStatCsv() {
-  if (!statRows.length) return toast('暂无数据可导出', 'err');
-  const rows = [['统计周期', '维度', '名称', '数量', '营业额', '快照利润', '最新核算利润']];
-  statRows.forEach(function (row) {
-    rows.push([row.time_label, $('statTarget').value, row.name, row.qty, row.turnover, row.profit_snapshot, row.profit_latest]);
-  });
-  const content = rows.map(function (r) {
-    return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(',');
-  }).join('\n');
-  const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = '经营统计.csv';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
+/* ==================== 经营统计（新版在 analytics.js） ==================== */
 
 /* ==================== 打印 ==================== */
 const PAPER_SPECS = {
@@ -6121,6 +5558,7 @@ function rmbUpper(n) {
 
 async function printSellBill() {
   if (printSaving) return;
+  if (orderLoading) { toast('订单正在加载，请稍候再打印', 'err'); return; }
   printSaving = true;
   try {
     // 打印前自动保存：新单未点“保存单据”也先入库，避免打印后清空导致单据丢失
@@ -6329,3 +5767,4 @@ function boot() {
 }
 
 boot();
+

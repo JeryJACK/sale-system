@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>进销存打单系统</title>
 <link rel="stylesheet" href="./assets/tailwind.css?v=20261117t">
+<link rel="stylesheet" href="./analytics.css?v=20261207a">
 <style>
 /* 菜单与滚动条等自定义样式（Tailwind 已预编译为 assets/tailwind.css） */
 .side-item-active { background-color: #2488c8; color:#fff; }
@@ -65,11 +66,11 @@
 .bill-doc .bill-customer-row > div,
 .bill-doc .bill-address-row > div { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .bill-doc .bill-tag { font-size:var(--fs-tag,17px); }
-.bill-doc .bill-info-row { display:grid; font-size:var(--fs-head,13px); line-height:1.1; margin:1px 0 1px; }
+.bill-doc .bill-info-row { display:grid; font-size:var(--fs-head,13px); line-height:1.2; margin:2px 0; }
 .bill-doc .bill-customer-row { grid-template-columns:40% 32% 28%; }
 .bill-doc .bill-customer-row > div:nth-child(3) { font-size:calc(var(--fs-head,13px) - 0.5px); padding-left:4px; }
 .bill-doc .bill-address-row { grid-template-columns:62% 38%; }
-.bill-doc table { width:100%; border-collapse:collapse; margin:2px 0 var(--tbl-my,14px); font-size:var(--fs-tbl,13px); }
+.bill-doc table { width:100%; border-collapse:collapse; margin:4px 0 var(--tbl-my,14px); font-size:var(--fs-tbl,13px); }
 .bill-doc th, .bill-doc td { border:1px solid #222; padding:var(--cell-py,5px) var(--cell-px,4px); text-align:center; word-break:break-all; }
 .bill-doc .bill-sum-label { text-align:left; }
 .bill-doc .bill-sign { display:flex; justify-content:flex-start; font-size:var(--fs-sign,13px); margin-top:var(--row-my,8px); }
@@ -98,6 +99,59 @@
 #sellTable thead th:first-child { position:sticky; left:0; top:0; z-index:9; background:#f3f4f6; }
 #sellTable thead th:first-child button { position:relative; z-index:10; }
 .table-scroll { max-height: calc(100vh - 300px); overflow:auto; }
+/* 销售开单页：占满可用高度，表格独立滚动，底部合计始终可见 */
+.sale-page { height:100%; min-height:0; flex-direction:column; }
+.sale-page:not(.hidden) { display:flex; }
+.sale-card { flex:1 1 auto; min-height:0; }
+.sale-body { flex:1 1 auto; min-height:0; }
+.sell-table-wrap { flex:1 1 auto; min-height:150px; max-height:none; overflow:auto; }
+#sellTable { min-width:100%; }
+#sellTable th, #sellTable td { padding:2px 4px; }
+#sellTable input, #sellTable select { height:28px; }
+#sellTable input[type="number"]::-webkit-inner-spin-button,
+#sellTable input[type="number"]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+.shop-line { display:flex; align-items:baseline; gap:16px; min-width:0; white-space:nowrap; overflow:hidden; }
+.shop-line .shop-name { font-weight:700; font-size:15px; flex:none; }
+.shop-line .shop-meta { color:#64748b; overflow:hidden; text-overflow:ellipsis; }
+.sale-meta-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+.sale-meta-grid > .span2 { grid-column:span 2; }
+@media (max-width: 1280px) {
+  #sellTable input[type="date"] { font-size:10px; padding:1px 2px; }
+  #sellTable input[type="date"]::-webkit-calendar-picker-indicator { display:none; }
+}
+/* 只有真正窄的窗口才改成两列；大屏显示器开了 125%/150% 缩放时，
+   CSS 宽度会变小，不能再用 1280 当作“窄屏”的界线。 */
+@media (max-width: 1100px) {
+  .sale-meta-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+/* 屏幕高度不够时自动收紧顶部信息区，把高度让给明细表；
+   大屏、小屏、笔记本、缩放比例不同都按实际可用高度生效。 */
+@media (max-height: 820px) {
+  .sale-card > .bg-tableHeader { padding-top:5px; padding-bottom:5px; }
+  .sale-body { padding:8px; }
+  .shop-line { padding:2px 8px; margin-bottom:4px; font-size:12px; }
+  .shop-line .shop-name { font-size:13px; }
+  .sale-meta-grid { gap:4px 8px; margin-bottom:4px; font-size:12px; }
+  .sale-meta-grid label { width:72px; }
+  .sale-meta-grid input { padding:2px 4px; }
+  #salePageHint { display:none; }
+  #sellTableWrap { margin-bottom:4px; }
+  #sellTable th { padding:2px 3px; }
+  #sellTable td { padding:1px 3px; }
+  #sellTable input, #sellTable select { height:24px; padding:1px 3px; }
+  #saleFooter { padding-top:2px; }
+  #saleFooter button { padding-top:4px; padding-bottom:4px; }
+}
+@media (max-height: 680px) {
+  .sale-body { padding:5px 7px; }
+  .shop-line { margin-bottom:3px; }
+  .sale-meta-grid { gap:3px 6px; margin-bottom:3px; font-size:11px; }
+  .sale-meta-grid label { width:66px; }
+  #sellTable input, #sellTable select { height:22px; }
+  #sellTable th { padding:1px 2px; }
+  #sellTable td { padding:1px 2px; }
+  #saleFooter button { padding-top:3px; padding-bottom:3px; }
+}
 .toast { position:fixed; left:50%; bottom:12vh; transform:translateX(-50%); z-index:200; display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none; }
 .toast-item { min-width:220px; max-width:380px; padding:10px 14px; border-radius:6px; color:#fff; font-size:14px; box-shadow:0 8px 24px rgba(0,0,0,.18); animation:toastIn .18s ease-out; }
 .toast-ok { background:#16a34a; }
@@ -154,7 +208,7 @@
   </div>
   <div class="flex-1"></div>
   <div class="flex items-center gap-4 text-sm">
-    <span class="text-xs text-white/60">v1.3.18</span>
+    <span class="text-xs text-white/60">v1.3.36</span>
     <span><span id="currentUserName">--</span></span>
     <button onclick="doLogout()" class="border border-white/40 rounded px-3 py-1 text-xs hover:bg-white/10">退出</button>
   </div>
@@ -257,8 +311,8 @@
     </div>
 
     <!-- ========== 新增销售 ========== -->
-    <div id="page-sale">
-      <div class="bg-white rounded border overflow-hidden">
+    <div id="page-sale" class="sale-page">
+      <div class="sale-card bg-white rounded border overflow-hidden flex flex-col">
         <div class="bg-tableHeader text-white px-4 py-2 font-medium flex justify-between items-center">
           <div class="flex items-center gap-2">
             <button id="btnBackArrow" onclick="backToOrderList()" class="hidden text-white text-xl leading-none px-1" title="返回上一级界面">←</button>
@@ -274,72 +328,72 @@
           <span id="editOrderStatus" class="px-2 py-0.5 rounded bg-green-100 text-green-700">正常</span>
           <span class="text-gray-500">客户信息已锁定，不可更换客户</span>
         </div>
-        <div class="p-4">
-          <!-- 店铺信息只读展示 -->
-          <div class="mb-3 p-3 border bg-slate-50 text-sm">
-            <div class="font-bold text-lg" id="shopNameShow">店铺名称</div>
-            <div>地址：<span id="shopAddrShow">--</span></div>
-            <div>电话：<span id="shopTelShow">--</span></div>
+        <div class="sale-body p-3 flex flex-col min-h-0">
+          <!-- 店铺信息只读展示（压缩为一行，给明细表留高度） -->
+          <div class="mb-2 px-3 py-1.5 border bg-slate-50 text-sm shop-line">
+            <span class="shop-name" id="shopNameShow">店铺名称</span>
+            <span class="shop-meta">地址：<span id="shopAddrShow">--</span></span>
+            <span class="shop-meta">电话：<span id="shopTelShow">--</span></span>
           </div>
 
-          <!-- 顶部单据信息行 -->
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4 text-sm">
+          <!-- 顶部单据信息：两行四列，减少纵向占用 -->
+          <div class="sale-meta-grid mb-2 text-sm">
             <div class="flex items-center gap-1">
-              <label class="w-20">订单编号：</label>
-              <input id="sellOrderNo" class="border px-2 py-1 bg-gray-100 flex-1" readonly>
+              <label class="w-20 shrink-0">订单编号：</label>
+              <input id="sellOrderNo" class="border px-2 py-1 bg-gray-100 flex-1 min-w-0" readonly>
             </div>
 
             <div class="flex items-center gap-1 autocomplete-wrap">
-              <label class="w-20">客户：</label>
-              <input id="sellCustomerInput" class="border px-2 py-1 flex-1" placeholder="输入客户编号/名称可搜索" autocomplete="off">
+              <label class="w-20 shrink-0">客户：</label>
+              <input id="sellCustomerInput" class="border px-2 py-1 flex-1 min-w-0" placeholder="输入客户编号/名称可搜索" autocomplete="off">
               <div id="customerDropdown" class="autocomplete-dropdown hidden"></div>
             </div>
 
             <div class="flex items-center gap-1">
-              <label class="w-20">客户地址：</label>
-              <input id="custAddr" class="border px-2 py-1 flex-1">
-            </div>
-
-            <div class="flex items-center gap-1">
-              <label class="w-20">客户电话：</label>
-              <input id="custTel" class="border px-2 py-1 flex-1">
-            </div>
-
-            <div class="flex items-center gap-1">
-              <label class="w-20">销售日期：</label>
-              <input type="date" id="sellDate" class="border px-2 py-1 flex-1">
-              <input type="checkbox" id="sellReturn" class="ml-2">
+              <label class="w-20 shrink-0">销售日期：</label>
+              <input type="date" id="sellDate" class="border px-2 py-1 flex-1 min-w-0">
+              <input type="checkbox" id="sellReturn" class="ml-1">
               <label for="sellReturn" class="text-red-500 whitespace-nowrap">退货</label>
             </div>
 
             <div class="flex items-center gap-1">
-              <label class="w-20">客户编号：</label>
-              <input id="custNo" class="border px-2 py-1 flex-1 bg-gray-100" readonly placeholder="选择客户后自动显示">
+              <label class="w-20 shrink-0">客户编号：</label>
+              <input id="custNo" class="border px-2 py-1 flex-1 min-w-0 bg-gray-100" readonly placeholder="选择客户后自动显示">
             </div>
 
-            <div class="flex items-center gap-1 md:col-span-3">
-              <label class="w-20">单据备注：</label>
-              <input id="billRemark" class="border px-2 py-1 flex-1">
+            <div class="flex items-center gap-1 span2">
+              <label class="w-20 shrink-0">客户地址：</label>
+              <input id="custAddr" class="border px-2 py-1 flex-1 min-w-0">
+            </div>
+
+            <div class="flex items-center gap-1">
+              <label class="w-20 shrink-0">客户电话：</label>
+              <input id="custTel" class="border px-2 py-1 flex-1 min-w-0">
+            </div>
+
+            <div class="flex items-center gap-1">
+              <label class="w-20 shrink-0">单据备注：</label>
+              <input id="billRemark" class="border px-2 py-1 flex-1 min-w-0">
             </div>
           </div>
 
-          <div id="customerPriceTip" class="hidden mb-2 text-xs text-blue-600"></div>
+          <div id="customerPriceTip" class="hidden mb-1 text-xs text-blue-600"></div>
 
-          <!-- 销售明细表格 -->
-          <div class="overflow-x-auto border mb-4">
-            <table id="sellTable" class="w-full text-sm" style="table-layout:fixed;min-width:1360px">
+          <!-- 销售明细表格：只在这里滚动 -->
+          <div id="sellTableWrap" class="sell-table-wrap overflow-x-auto border mb-2">
+            <table id="sellTable" class="w-full text-sm" style="table-layout:fixed">
               <colgroup>
-                <col style="width:2%">
-                <col style="width:11%">
+                <col style="width:3%">
+                <col style="width:8.5%">
                 <col style="width:13%">
-                <col style="width:15.5%">
-                <col style="width:9%">
-                <col style="width:5.5%">
-                <col style="width:7.5%">
-                <col style="width:7.5%">
-                <col style="width:10.5%">
-                <col style="width:10.5%">
+                <col style="width:15%">
+                <col style="width:7%">
+                <col style="width:6%">
                 <col style="width:8%">
+                <col style="width:9%">
+                <col style="width:11%">
+                <col style="width:11%">
+                <col style="width:8.5%">
               </colgroup>
               <thead class="bg-gray-100">
                 <tr>
@@ -361,9 +415,9 @@
           </div>
 
           <!-- 底部合计与按钮 -->
-          <div class="flex justify-between items-center">
-            <div class="text-lg">单据总金额：<span class="text-red-500 font-bold" id="totalAmount">0.00</span> 元</div>
-            <div class="flex items-center gap-3">
+          <div id="saleFooter" class="flex justify-between items-center gap-3 shrink-0 pt-1 flex-wrap">
+            <div class="text-base whitespace-nowrap">单据总金额：<span class="text-red-500 font-bold" id="totalAmount">0.00</span> 元</div>
+            <div class="flex items-center gap-2 flex-wrap justify-end">
               <div class="flex items-center gap-1">
                 <span class="text-sm text-gray-600">纸张</span>
                 <button type="button" data-perm="sale.print,orderList.print" data-paper="a4" onclick="onPaperChange('a4')" class="paper-btn">A4</button>
@@ -623,126 +677,272 @@
       </div>
     </div>
 
-    <!-- ========== 统计页面 ========== -->
+    <!-- ========== 统计页面：客户 × 商品交叉分析 ========== -->
     <div id="page-stat" class="hidden">
-      <div class="bg-white rounded border overflow-visible mb-4">
-        <div class="bg-tableHeader text-white px-4 py-2 font-medium rounded-t">经营统计筛选</div>
-        <div class="p-3 text-sm flex flex-wrap gap-3 items-end">
+      <div class="an-filter" id="anFilterPanel">
+        <div class="an-filter-head">
           <div>
-            <label class="block text-xs text-gray-500 mb-1">指标</label>
-            <select id="statType" class="border px-2 py-1">
-              <option value="turnover">营业额</option>
-              <option value="profit">利润</option>
-            </select>
+            <div class="an-eyebrow">CROSS ANALYTICS</div>
+            <h1>客户 × 商品交叉分析</h1>
           </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">维度</label>
-            <select id="statTarget" class="border px-2 py-1">
-              <option value="goods">商品</option>
-              <option value="customer">客户</option>
-              <option value="customer_goods">客户单品</option>
-            </select>
+          <div class="an-filter-head-actions">
+            <span id="anFilterStatus" class="an-status">—</span>
+            <button type="button" class="an-btn an-btn-primary" data-perm="stat" onclick="anLoad()">刷新</button>
+            <button type="button" class="an-btn" onclick="anReset()">重置</button>
           </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">时间颗粒</label>
-            <select id="statGran" class="border px-2 py-1">
-              <option value="day">日</option>
-              <option value="week">周</option>
-              <option value="month" selected>月</option>
-              <option value="quarter">季度</option>
-              <option value="year">年</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">开始日期</label>
-            <input type="date" id="statFrom" class="border px-2 py-1">
-          </div>
-          <div>
-            <label class="block text-xs text-gray-500 mb-1">结束日期</label>
-            <input type="date" id="statTo" class="border px-2 py-1">
-          </div>
-          <div class="relative" style="min-width:220px;">
-            <label class="block text-xs text-gray-500 mb-1">商品（可模糊检索，可多选）</label>
-            <div class="border px-2 py-1 rounded flex flex-wrap gap-1 items-center bg-white">
-              <div id="statGoodsChips" class="flex flex-wrap gap-1"></div>
-              <input id="statGoodsSearch" autocomplete="off" class="flex-1 min-w-[90px] outline-none text-sm" placeholder="输入编码或品名">
+        </div>
+
+        <div class="an-filter-grid">
+          <div class="an-filter-block an-period-block">
+            <div class="an-label-row"><span class="an-label">统计周期</span><span class="an-muted" id="anPeriodDays"></span></div>
+            <div class="an-date-line">
+              <input type="date" id="anFrom" class="an-input">
+              <span class="an-date-sep">至</span>
+              <input type="date" id="anTo" class="an-input">
             </div>
-            <div id="statGoodsMenu" class="stat-picker-menu hidden text-sm"></div>
-          </div>
-          <div class="relative" style="min-width:220px;">
-            <label class="block text-xs text-gray-500 mb-1">客户（可模糊检索，可多选）</label>
-            <div class="border px-2 py-1 rounded flex flex-wrap gap-1 items-center bg-white">
-              <div id="statCustomerChips" class="flex flex-wrap gap-1"></div>
-              <input id="statCustomerSearch" autocomplete="off" class="flex-1 min-w-[90px] outline-none text-sm" placeholder="输入客户编号或名称">
+            <div class="an-quick" id="anQuick">
+              <button type="button" data-quick="today">今天</button>
+              <button type="button" data-quick="yesterday">昨天</button>
+              <button type="button" data-quick="last7">近7天</button>
+              <button type="button" data-quick="last30">近30天</button>
+              <button type="button" data-quick="thisMonth">本月</button>
+              <button type="button" data-quick="lastMonth">上月</button>
             </div>
-            <div id="statCustomerMenu" class="stat-picker-menu hidden text-sm"></div>
           </div>
-          <label class="flex items-center gap-1 text-xs text-gray-600 mb-1">
-            <input type="checkbox" id="statSnapshot"> 按开单成本显示
-          </label>
-          <button data-perm="stat" onclick="loadStatSummary()" class="bg-primaryBlue text-white px-3 py-1 rounded">刷新</button>
-          <button data-perm="stat.export" onclick="exportStatCsv()" class="border px-3 py-1 rounded text-gray-600">导出</button>
-          <span id="statHint" class="text-xs text-gray-400 ml-auto"></span>
+
+          <div class="an-filter-block an-compare-block">
+            <label class="an-switch"><input type="checkbox" id="anCompare"><span class="an-switch-track"><i></i></span><b>开启对比周期</b></label>
+            <div class="an-compare-body">
+              <select id="anCompareMode" class="an-input an-select">
+                <option value="same">同期对比（自动对齐上一年）</option>
+                <option value="custom">自选对比</option>
+              </select>
+              <div class="an-date-line an-compare-dates" id="anCompareDates">
+                <input type="date" id="anCompareFrom" class="an-input" disabled>
+                <span class="an-date-sep">至</span>
+                <input type="date" id="anCompareTo" class="an-input" disabled>
+              </div>
+            </div>
+          </div>
+
+          <div class="an-filter-block">
+            <span class="an-label">客户</span>
+            <div class="an-inline">
+              <select id="anSegment" class="an-input an-select">
+                <option value="all">全部客户</option>
+                <option value="filed">已建档客户</option>
+                <option value="walkin">散客</option>
+              </select>
+              <div class="an-picker">
+                <div class="an-picker-box">
+                  <div id="anCustomerChips" class="an-chips"></div>
+                  <input id="anCustomerSearch" autocomplete="off" placeholder="搜索客户编号 / 名称">
+                </div>
+                <div id="anCustomerMenu" class="an-picker-menu hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="an-filter-block">
+            <span class="an-label">商品</span>
+            <div class="an-inline">
+              <select id="anCategory" class="an-input an-select"><option value="">全部分类</option></select>
+              <div class="an-picker">
+                <div class="an-picker-box">
+                  <div id="anGoodsChips" class="an-chips"></div>
+                  <input id="anGoodsSearch" autocomplete="off" placeholder="搜索商品编码 / 品名">
+                </div>
+                <div id="anGoodsMenu" class="an-picker-menu hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="an-filter-block an-business-block">
+            <span class="an-label">业务口径</span>
+            <div class="an-business-row">
+              <label class="an-check"><input type="checkbox" id="anIncludeReturns" checked> 包含退货</label>
+              <select id="anProfitFilter" class="an-input an-select">
+                <option value="all">全部毛利</option>
+                <option value="positive">只看正毛利</option>
+                <option value="negative">只看负毛利</option>
+              </select>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="bg-white rounded border overflow-hidden mb-4">
-        <div class="bg-tableHeader text-white px-4 py-2 font-medium flex justify-between items-center">
-          <span>排行榜</span>
-          <select id="statSort" onchange="renderStatChart()" class="text-xs px-2 py-1 rounded text-gray-700">
-            <option value="amount_desc">金额降序</option>
-            <option value="amount_asc">金额升序</option>
-            <option value="name_asc">名称升序</option>
-          </select>
-        </div>
-        <div id="statBarChart" style="height:340px;"></div>
-        <div class="border-t">
-          <div class="px-4 py-2 text-xs text-gray-500 flex flex-wrap gap-3 items-center border-b bg-gray-50">
-            <span>趋势（点击上方条形图查看对象走势）</span>
-            <div class="ml-auto flex flex-wrap items-center gap-3">
-              <label class="flex items-center gap-1">趋势指标
-                <select id="statTrendMetric" onchange="renderStatCharts()" class="border px-2 py-1 text-gray-700">
-                  <option value="turnover">营业额</option>
-                  <option value="profit">利润</option>
-                </select>
-              </label>
-              <label class="flex items-center gap-1">附加曲线
-                <select id="statTrendExtra" onchange="renderStatCharts()" class="border px-2 py-1 text-gray-700">
-                  <option value="none">不显示</option>
-                  <option value="cost">成本</option>
-                  <option value="margin">毛利率</option>
-                </select>
-              </label>
-              <label class="flex items-center gap-1 text-gray-600">
-                <input type="checkbox" id="statTrendLabels" onchange="renderStatCharts()"> 显示数据标签
-              </label>
-            </div>
+      <div class="an-workbench">
+        <div class="an-viewbar">
+          <div class="an-tabs" id="anViewTabs">
+            <button type="button" data-view="customer" class="is-active">客户视角</button>
+            <button type="button" data-view="rank">客户排行</button>
+            <button type="button" data-view="goods">商品视角</button>
+            <button type="button" data-view="cross">交叉总览</button>
           </div>
-          <div class="flex flex-col lg:flex-row">
-            <div class="flex-1 min-w-0">
-              <div id="statTrendChart" style="height:320px;"></div>
-            </div>
-            <div class="w-full lg:w-[330px] border-t lg:border-t-0 lg:border-l border-gray-200">
-              <div class="px-4 pt-2 text-xs text-gray-500">客户营业额占比（全部客户）</div>
-              <div id="statPieChart" style="height:292px;"></div>
-            </div>
+          <div class="an-metric-toggle" id="anMetricTabs">
+            <button type="button" data-metric="turnover" class="is-active">销售额</button>
+            <button type="button" data-metric="profit">毛利额</button>
+            <button type="button" data-metric="qty" title="按各商品最大包装单位统计，如 500 袋折算为 10 件">销量·最大单位</button>
           </div>
-          <div id="statTrendSummary" class="px-4 py-2 text-xs text-gray-600 border-t bg-gray-50"></div>
+          <div class="an-period-caption" id="anPeriodLabel"></div>
         </div>
-      </div>
 
-      <div class="bg-white rounded border overflow-hidden">
-        <div class="bg-tableHeader text-white px-4 py-2 font-medium">统计明细</div>
-        <div class="p-3 overflow-x-auto max-h-[460px] scrollbar-thin">
-          <table class="w-full text-sm border">
-            <thead class="bg-gray-100" id="statTableHead"></thead>
-            <tbody id="statTableBody"><tr><td class="text-center text-gray-400 py-6">暂无数据</td></tr></tbody>
-          </table>
-          <div id="statPager" class="flex justify-end items-center gap-2 mt-2 text-xs text-gray-600"></div>
+        <div id="anKpis" class="an-kpis"></div>
+
+        <div id="anViewRank" class="an-view hidden">
+          <div class="an-grid">
+            <section class="an-card an-col-12">
+              <div class="an-card-head">
+                <div><h2>客户贡献排行</h2><p id="anRankChartHint">按当前指标展示前 15 位客户，点击柱体可下钻交叉分析</p></div>
+              </div>
+              <div id="anRankChart" class="an-chart an-h320"></div>
+            </section>
+          </div>
+          <section class="an-card an-table-card">
+            <div class="an-card-head">
+              <div><h2>客户营业额 / 利润排行</h2><p id="anRankHint">按本期销售额排序，点击“交叉明细”进入客户 × 商品分析</p></div>
+              <div class="an-head-actions">
+                <span id="anRankTableHint" class="an-muted"></span>
+                <button type="button" class="an-btn" onclick="anExport('rank')">导出 CSV</button>
+              </div>
+            </div>
+            <div class="an-table-wrap">
+              <table class="an-table an-rank-table"><thead id="anRankHead"></thead><tbody id="anRankBody"></tbody></table>
+            </div>
+            <div id="anRankPager" class="an-pager"></div>
+          </section>
+        </div>
+
+        <div id="anViewCustomer" class="an-view">
+          <div id="anCustomerFocus" class="an-focus"></div>
+          <div class="an-grid">
+            <section class="an-card an-col-4">
+              <div class="an-card-head">
+                <div><h2>消费结构</h2><p>金额占比 · 点击扇区可穿透</p></div>
+                <div class="an-mini-toggle" id="anDonutToggle">
+                  <button type="button" data-donut="goods" class="is-active">商品</button>
+                  <button type="button" data-donut="category">品类</button>
+                </div>
+              </div>
+              <div id="anCustomerDonut" class="an-chart an-h320"></div>
+            </section>
+            <section class="an-card an-col-8">
+              <div class="an-card-head">
+                <div><h2>商品消费排行</h2><p id="anCustomerRankHint">按本期销售额排序</p></div>
+                <button type="button" class="an-text-btn" onclick="anOpenLines({customerNo:anState.focusCustomer,title:'客户全部流水'})">查看全部流水</button>
+              </div>
+              <div id="anCustomerRank" class="an-chart an-h320"></div>
+            </section>
+            <section class="an-card an-col-12">
+              <div class="an-card-head">
+                <div><h2>消费趋势</h2><p>本期与对比期按日对齐，虚线为对比期</p></div>
+                <span id="anCustomerTrendHint" class="an-muted"></span>
+              </div>
+              <div id="anCustomerTrend" class="an-chart an-h260"></div>
+            </section>
+          </div>
+          <section class="an-card an-table-card">
+            <div class="an-card-head">
+              <div><h2>客户商品明细</h2><p>每个商品的销量、销售额、毛利与订单次数</p></div>
+              <div class="an-head-actions">
+                <span id="anCustomerTableHint" class="an-muted"></span>
+                <button type="button" class="an-btn" onclick="anExport('customer')">导出 CSV</button>
+              </div>
+            </div>
+            <div class="an-table-wrap">
+              <table class="an-table"><thead id="anCustomerHead"></thead><tbody id="anCustomerBody"></tbody></table>
+            </div>
+            <div id="anCustomerPager" class="an-pager"></div>
+          </section>
+        </div>
+
+        <div id="anViewGoods" class="an-view hidden">
+          <div id="anGoodsFocus" class="an-focus"></div>
+          <div class="an-grid">
+            <section class="an-card an-col-4">
+              <div class="an-card-head"><div><h2>客户消费结构</h2><p>金额占比 · 点击客户可穿透</p></div></div>
+              <div id="anGoodsDonut" class="an-chart an-h320"></div>
+            </section>
+            <section class="an-card an-col-8">
+              <div class="an-card-head">
+                <div><h2>客户消费排行</h2><p id="anGoodsRankHint">按本期销售额排序</p></div>
+                <button type="button" class="an-text-btn" onclick="anOpenLines({goodsId:anState.focusGoods,title:'商品全部流水'})">查看全部流水</button>
+              </div>
+              <div id="anGoodsRank" class="an-chart an-h320"></div>
+            </section>
+            <section class="an-card an-col-12">
+              <div class="an-card-head">
+                <div><h2>销量 / 毛利趋势</h2><p>本期与对比期按日对齐，虚线为对比期</p></div>
+                <span id="anGoodsTrendHint" class="an-muted"></span>
+              </div>
+              <div id="anGoodsTrend" class="an-chart an-h260"></div>
+            </section>
+          </div>
+          <section class="an-card an-table-card">
+            <div class="an-card-head">
+              <div><h2>商品客户明细</h2><p>每个客户的购买次数、数量、销售额与毛利</p></div>
+              <div class="an-head-actions">
+                <span id="anGoodsTableHint" class="an-muted"></span>
+                <button type="button" class="an-btn" onclick="anExport('goods')">导出 CSV</button>
+              </div>
+            </div>
+            <div class="an-table-wrap">
+              <table class="an-table"><thead id="anGoodsHead"></thead><tbody id="anGoodsBody"></tbody></table>
+            </div>
+            <div id="anGoodsPager" class="an-pager"></div>
+          </section>
+        </div>
+
+        <div id="anViewCross" class="an-view hidden">
+          <div class="an-grid">
+            <section class="an-card an-col-8">
+              <div class="an-card-head">
+                <div><h2>客户 × 商品热力矩阵</h2><p>单元格颜色越深贡献越高，点击进入对应客户视角</p></div>
+                <span id="anHeatHint" class="an-muted"></span>
+              </div>
+              <div id="anHeatmap" class="an-chart an-h430"></div>
+            </section>
+            <section class="an-card an-col-4">
+              <div class="an-card-head"><div><h2>品类贡献</h2><p>点击品类可下钻筛选</p></div></div>
+              <div id="anCategoryChart" class="an-chart an-h430"></div>
+            </section>
+          </div>
+          <section class="an-card an-table-card">
+            <div class="an-card-head">
+              <div><h2>重点客户 × 商品组合</h2><p>按本期贡献排序，可直接穿透到客户或商品</p></div>
+              <div class="an-head-actions">
+                <span id="anCrossTableHint" class="an-muted"></span>
+                <button type="button" class="an-btn" onclick="anExport('cross')">导出 CSV</button>
+              </div>
+            </div>
+            <div class="an-table-wrap">
+              <table class="an-table an-cross-table"><thead id="anCrossHead"></thead><tbody id="anCrossBody"></tbody></table>
+            </div>
+            <div id="anCrossPager" class="an-pager"></div>
+          </section>
         </div>
       </div>
     </div>
 
+    <!-- 统计流水下钻 -->
+    <div id="anLineModal" class="an-modal hidden">
+      <div class="an-modal-card">
+        <div class="an-modal-head">
+          <div><div class="an-eyebrow">DRILL DOWN</div><h2 id="anLineTitle">单据流水</h2><div id="anLineSummary" class="an-modal-sub"></div></div>
+          <div class="an-head-actions">
+            <button type="button" class="an-btn" onclick="anExportLines()">导出流水</button>
+            <button type="button" class="an-icon-btn" onclick="anCloseLines()">✕</button>
+          </div>
+        </div>
+        <div class="an-table-wrap an-line-wrap">
+          <table class="an-table an-line-table">
+            <thead><tr><th>日期</th><th>单号</th><th>客户</th><th>商品</th><th>数量</th><th>单价</th><th>金额</th><th>毛利</th><th>毛利率</th></tr></thead>
+            <tbody id="anLineBody"></tbody>
+          </table>
+        </div>
+        <div id="anLineFoot" class="an-pager"></div>
+      </div>
+    </div>
     <!-- ========== 数据导入 ========== -->
     <div id="page-import" class="hidden">
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -1373,9 +1573,17 @@
 
 <script src="./assets/echarts.min.js"></script>
 <script src="./config.js?v=20261120a"></script>
-<script src="./app.js?v=20261123h"></script>
+<script src="./app.js?v=20261207a"></script>
+<script src="./analytics.js?v=20261207a"></script>
 </body>
 </html>
+
+
+
+
+
+
+
 
 
 
