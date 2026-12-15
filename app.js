@@ -78,6 +78,20 @@ function money(value) {
   return isFinite(n) ? n.toFixed(2) : '0.00';
 }
 
+/* 单价口径：空值才算没填，0 是合法价格（赠品/免单） */
+function isPriceBlank(value) {
+  return value === '' || value === null || value === undefined || String(value).trim() === '';
+}
+
+function isPriceFilled(value) {
+  if (isPriceBlank(value)) return false;
+  return isFinite(Number(value));
+}
+
+function isValidPrice(value) {
+  return isPriceFilled(value) && Number(value) >= 0;
+}
+
 function todayStr() {
   const d = new Date();
   return localDate(d);
@@ -296,7 +310,7 @@ function auditRowSnapshot(row, index) {
     price: Number(row.price) || 0,
     amount: Number(row.amount) || 0,
     hide_spec: !!row.hideSpec,
-    valid: !!(row.pid && Number(row.qty) > 0 && Number(row.price) > 0),
+    valid: !!(row.pid && Number(row.qty) > 0 && isValidPrice(row.price)),
     stock_id: row.stock_id || null,
     make_date: row.makeDate || '',
     exp_date: row.expDate || '',
@@ -1455,10 +1469,10 @@ function saleUnitPrice(row, unitName) {
   const entry = row && row.goods_id ? priceMap[row.goods_id] : null;
   if (entry) {
     const unitData = customerUnitPriceData(row, unitName);
-    if (unitData && unitData.price !== null && unitData.price !== undefined) return Number(unitData.price);
+    if (unitData && unitData.price !== null && unitData.price !== undefined && Number(unitData.price) > 0) return Number(unitData.price);
     const baseUnit = row.baseUnit || ((row.units || []).find(function (u) { return u.is_base; }) || {}).unit || '';
-    if (unitName === baseUnit && entry.price !== null && entry.price !== undefined) return Number(entry.price);
-    if (entry.price !== null && entry.price !== undefined) {
+    if (unitName === baseUnit && entry.price !== null && entry.price !== undefined && Number(entry.price) > 0) return Number(entry.price);
+    if (entry.price !== null && entry.price !== undefined && Number(entry.price) > 0) {
       const unit = (row.units || []).find(function (u) { return u.unit === unitName; });
       return Math.round(Number(entry.price) * Number((unit && unit.factor) || 1) * 10000) / 10000;
     }
@@ -1667,6 +1681,17 @@ function renderSellTable() {
   }).join('');
   sellRowsDirty = false;
   calcTotal();
+}
+
+function focusSellCell(index, cellIndex) {
+  const tbody = $('sellTableBody');
+  const tr = tbody && tbody.rows[index];
+  if (!tr) return;
+  const cell = tr.cells[cellIndex];
+  const input = cell && cell.querySelector('input');
+  if (!input || input.disabled) return;
+  input.focus();
+  if (input.select) input.select();
 }
 
 function escapeRegExp(text) {
@@ -1975,13 +2000,14 @@ function priceForUnit(row, basePrice) {
 
 function unitPrice(row, unitName) {
   const unit = (row.units || []).find(function (u) { return u.unit === unitName; });
-  if (unit && unit.price !== null && unit.price !== undefined) return Number(unit.price);
+  if (unit && unit.price !== null && unit.price !== undefined && Number(unit.price) > 0) return Number(unit.price);
   const baseUnit = (row.units || []).find(function (u) { return u.is_base; });
   const basePrice = baseUnit && baseUnit.price !== null && baseUnit.price !== undefined
     ? Number(baseUnit.price)
     : row.defaultPrice;
   if (basePrice === null || basePrice === undefined || basePrice === '') return '';
-  return Math.round(basePrice * Number((unit && unit.factor) || 1) * 10000) / 10000;
+  if (!(Number(basePrice) > 0)) return '';
+  return Math.round(Number(basePrice) * Number((unit && unit.factor) || 1) * 10000) / 10000;
 }
 
 /* 包装单位显示完整规格：优先使用商品单位表里配置的规格文字 */
@@ -2487,6 +2513,9 @@ async function onPriceCommit(index) {
     price: price,
     detail: { row: auditRowSnapshot(row, index) }
   });
+
+  // 0 元（赠品/免单）不写入参考价和客户价记忆，避免以后新单自动带出 0
+  if (!(price > 0)) return;
 
   if (!currentCustomer) {
     try {
@@ -3824,11 +3853,17 @@ function resolveDraftRowsBeforeSave() {
       const exact = exactGoodsForRow(row);
       if (exact) { adoptGoodsIdentity(row, exact); changed = true; }
     }
-    if (!row.pid || !(Number(row.qty) > 0) || !(Number(row.price) > 0)) {
+    const issues = [];
+    if (!row.pid) issues.push('未选定具体商品/规格');
+    if (!(Number(row.qty) > 0)) issues.push('数量为空或为 0');
+    if (isPriceBlank(row.price)) issues.push('单价为空');
+    else if (!isValidPrice(row.price)) issues.push('单价格式不正确');
+    if (issues.length) {
       problems.push({
         row_index: index,
         row_no: index + 1,
-        name: String(row.pname || row.pid || '').trim() || '空品名'
+        name: String(row.pname || row.pid || '').trim() || '空品名',
+        issues: issues
       });
     }
   });
@@ -3856,23 +3891,27 @@ async function saveSellOrder(opts) {
   const unresolvedRows = resolveDraftRowsBeforeSave();
   if (unresolvedRows.length) {
     const names = unresolvedRows.slice(0, 3).map(function (p) {
-      return '第' + p.row_no + '行「' + p.name + '」';
-    }).join('、');
+      return '第' + p.row_no + '行「' + p.name + '」' + (p.issues && p.issues.length ? '（' + p.issues.join('、') + '）' : '');
+    }).join('；');
     const more = unresolvedRows.length > 3 ? ' 等 ' + unresolvedRows.length + ' 行' : '';
     auditOrder('save_blocked', {
       detail: { reason: 'unresolved_or_incomplete_rows', rows: unresolvedRows }
     });
     await flushOrderAudit();
-    toast(names + more + ' 还没有选定具体商品/规格或缺少数量、单价，已阻止保存和打印，请从品名下拉里选择。', 'err');
+    toast(names + more + ' 信息不完整，已阻止保存和打印。单价为空请补填价格，单价填 0 表示赠品/免单，可以正常开单。', 'err');
+    const priceIssue = unresolvedRows.find(function (p) {
+      return (p.issues || []).some(function (t) { return t.indexOf('单价') === 0; });
+    });
+    if (priceIssue) focusSellCell(priceIssue.row_index, 6);
     return null;
   }
   const validRows = sellRows.filter(function (row) {
-    return row.pid && Number(row.qty) > 0 && Number(row.price) > 0;
+    return row.pid && Number(row.qty) > 0 && isValidPrice(row.price);
   });
   if (!validRows.length) {
     auditOrder('save_blocked', { detail: { reason: 'no_valid_rows', rows: auditRowsSnapshot() } });
     await flushOrderAudit();
-    return toast('至少需要一行有效商品（编码、数量、单价）', 'err');
+    return toast('至少需要一行有效商品（编码、数量、单价），单价填 0 可以开单，留空不行', 'err');
   }
   for (let i = 0; i < validRows.length; i += 1) {
     const row = validRows[i];
@@ -5109,8 +5148,8 @@ async function loadPurchasePage() {
 
 async function savePurchase() {
   await flushPurchaseSpecs();
-  const validRows = purchaseRows.filter(function (row) { return row.pid && Number(row.qty) > 0 && Number(row.price) >= 0; });
-  if (!validRows.length) return toast('至少需要一行有效进货商品', 'err');
+  const validRows = purchaseRows.filter(function (row) { return row.pid && Number(row.qty) > 0 && isValidPrice(row.price); });
+  if (!validRows.length) return toast('至少需要一行有效进货商品（单价留空不行，填 0 可以保存）', 'err');
   for (let i = 0; i < validRows.length; i += 1) {
     const row = validRows[i];
     const rowNo = purchaseRows.indexOf(row) + 1;
@@ -5570,7 +5609,7 @@ async function printSellBill() {
     printSaving = false;
   }
   const validRows = sellRows.filter(function (row) {
-    return row.pid && Number(row.qty) > 0 && Number(row.price) > 0;
+    return row.pid && Number(row.qty) > 0 && isValidPrice(row.price);
   });
   if (!validRows.length) return toast('没有可打印的有效商品行', 'err');
   auditOrder('print_attempt', {
@@ -5656,7 +5695,7 @@ function desktopPaperMargins(spec) {
 
 function buildDesktopPrintJob(cfg) {
   const validRows = sellRows.filter(function (row) {
-    return row.pid && Number(row.qty) > 0 && Number(row.price) > 0;
+    return row.pid && Number(row.qty) > 0 && isValidPrice(row.price);
   });
   const cfgPaper = cfg && cfg.paper && Number(cfg.paper.width_mm) > 0 && Number(cfg.paper.height_mm) > 0
     ? { width_mm: Number(cfg.paper.width_mm), height_mm: Number(cfg.paper.height_mm) }
