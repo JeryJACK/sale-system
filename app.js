@@ -4065,7 +4065,30 @@ function resetSaleAfterPrint() {
 }
 
 /* ==================== 订单列表 / 明细 ==================== */
-async function loadOrders() {
+const ORDER_PAGE_SIZE = 100;
+const DETAIL_PAGE_SIZE = 100;
+let orderPage = 1;
+let orderTotalPages = 1;
+let orderSort = 'created_desc';
+let detailPage = 1;
+let detailTotalPages = 1;
+
+function toggleOrderSort() {
+  orderSort = orderSort === 'created_desc' ? 'created_asc' : 'created_desc';
+  updateOrderSortMark();
+  loadOrders(1);
+}
+
+function updateOrderSortMark() {
+  const mark = $('orderSortMark');
+  if (!mark) return;
+  const asc = orderSort === 'created_asc';
+  mark.textContent = asc ? '↑ 旧→新' : '↓ 新→旧';
+  mark.title = asc ? '当前：开单时间从早到晚，点击切换为从晚到早' : '当前：开单时间从晚到早，点击切换为从早到晚';
+}
+
+async function loadOrders(page) {
+  if (page) orderPage = Math.max(1, Number(page) || 1);
   const tbody = $('orderListBody');
   tbody.innerHTML = '<tr><td colspan="10" class="text-center text-gray-400 py-6">加载中…</td></tr>';
   try {
@@ -4073,11 +4096,20 @@ async function loadOrders() {
       kw: $('orderKw').value.trim(),
       date_from: $('orderFrom').value,
       date_to: $('orderTo').value,
-      page: 1,
-      page_size: 500
+      page: orderPage,
+      page_size: ORDER_PAGE_SIZE,
+      sort: orderSort
     });
     const data = await api('/orders?' + query);
-    $('orderCountHint').textContent = '共 ' + data.total + ' 单';
+    const total = Number(data.total || 0);
+    const totalPages = Math.max(1, Math.ceil(total / ORDER_PAGE_SIZE));
+    // 当前页被删/被筛空时自动回退到最后一页，避免停在空白页
+    if (orderPage > totalPages) {
+      orderPage = totalPages;
+      return loadOrders();
+    }
+    orderTotalPages = totalPages;
+    $('orderCountHint').textContent = '共 ' + total + ' 单';
     tbody.innerHTML = (data.items || []).length ? data.items.map(function (order) {
       const voided = Number(order.is_void) === 1;
       return '<tr class="border-b ' + (voided ? 'bg-gray-100 text-gray-400' : 'hover:bg-blue-50') + '">' +
@@ -4094,12 +4126,39 @@ async function loadOrders() {
         '</tr>';
     }).join('') : '<tr><td colspan="10" class="text-center text-gray-400 py-6">暂无订单</td></tr>';
     $('orderCheckAll').checked = false;
+    updateOrderPager(total);
+    updateOrderSortMark();
     updateBatchOrderHint();
   } catch (err) {
     tbody.innerHTML = '<tr><td colspan="10" class="text-center text-red-500 py-6">' + esc(err.message) + '</td></tr>';
     updateBatchOrderHint();
   }
 }
+
+function updateOrderPager(total) {
+  const info = $('orderPageInfo');
+  const input = $('orderPageInput');
+  if (info) {
+    const from = total ? (orderPage - 1) * ORDER_PAGE_SIZE + 1 : 0;
+    const to = Math.min(orderPage * ORDER_PAGE_SIZE, total);
+    info.textContent = '第 ' + orderPage + ' / ' + orderTotalPages + ' 页（' + from + '-' + to + ' 条，共 ' + total + ' 单，每页 ' + ORDER_PAGE_SIZE + ' 单）';
+  }
+  if (input) {
+    input.value = orderPage;
+    input.max = String(orderTotalPages);
+  }
+}
+
+function gotoOrderPage(page) {
+  const target = Math.min(Math.max(1, Number(page) || 1), orderTotalPages);
+  if (target === orderPage && document.querySelectorAll('#orderListBody tr').length) return;
+  return loadOrders(target);
+}
+
+function orderFirstPage() { gotoOrderPage(1); }
+function orderPrevPage() { gotoOrderPage(orderPage - 1); }
+function orderNextPage() { gotoOrderPage(orderPage + 1); }
+function orderLastPage() { gotoOrderPage(orderTotalPages); }
 
 function selectedOrderIds() {
   return Array.from(document.querySelectorAll('.order-check:checked')).map(function (el) {
@@ -4150,20 +4209,180 @@ function batchReturnOrders() {
   return runBatchOrderAction('return');
 }
 
+/* ==================== 批量导出（多单合并成一个 PDF） ==================== */
+const BATCH_EXPORT_LIMIT = 500;
+
+function batchExportStamp() {
+  const d = new Date();
+  const p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+}
+
+async function batchExportOrdersPdf() {
+  const ids = selectedOrderIds();
+  if (!ids.length) return toast('请先勾选要导出的订单', 'err');
+  if (ids.length > BATCH_EXPORT_LIMIT) {
+    return toast('单次最多导出 ' + BATCH_EXPORT_LIMIT + ' 单，请分批勾选', 'err');
+  }
+  const hint = $('batchOrderHint');
+  if (hint) hint.textContent = '正在汇总 ' + ids.length + ' 单…';
+  try {
+    const data = await api('/orders/batch-detail?ids=' + ids.join(','));
+    const picked = (data && data.items) || [];
+    if (!picked.length) return toast('勾选的订单没有读到明细，请刷新后重试', 'err');
+    // 作废单不属于有效单据，导出前统一剔除（勾选后才作废的单也不会带进 PDF）
+    const orders = picked.filter(function (order) { return Number(order.is_void) !== 1; });
+    const skipped = picked.length - orders.length;
+    if (!orders.length) return toast('勾选的 ' + skipped + ' 张单已作废，没有可导出的有效单据', 'err');
+    const html = buildBatchExportHtml(orders);
+    const fileName = '销售单-' + orders.length + '单-' + batchExportStamp() + '.pdf';
+    const skipText = skipped ? '（已排除 ' + skipped + ' 张作废单）' : '';
+    if (window.billingDesktop && window.billingDesktop.exportPdf) {
+      const result = await window.billingDesktop.exportPdf({ html: html, fileName: fileName });
+      if (result && result.ok) {
+        toast('已导出 ' + orders.length + ' 单到：' + result.path + skipText, 'ok');
+        return;
+      }
+      if (result && result.canceled) return;
+      throw new Error((result && result.error) || '导出失败');
+    }
+    if (!openBatchExportWindow(html)) return;
+    toast('已生成 ' + orders.length + ' 单' + skipText + '，打印窗口中选择“另存为 PDF”即可保存成一个文件', 'ok');
+  } catch (err) {
+    toast('导出失败：' + (err.message || err), 'err');
+  } finally {
+    if (hint) setTimeout(updateBatchOrderHint, 300);
+  }
+}
+
+function openBatchExportWindow(html) {
+  const win = window.open('', '_blank');
+  if (!win) {
+    toast('浏览器拦截了新窗口，请允许弹窗后重试', 'err');
+    return false;
+  }
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+  win.focus();
+  setTimeout(function () { try { win.print(); } catch (err) { /* 用户可手动 Ctrl+P */ } }, 500);
+  return true;
+}
+
+function buildBatchExportHtml(orders) {
+  const shopName = shopInfo.name || '中卫市源盛调味品店';
+  const shopAddr = shopInfo.addr || '中卫市沙坡头区文昌镇四季鲜批发市场19#S11';
+  const shopTel = shopInfo.tel || '13409552186';
+  const pages = orders.map(function (order, index) {
+    return buildBatchExportPage(order, index, orders.length, shopName, shopAddr, shopTel);
+  }).join('');
+  const css = [
+    '@page { size: A4; margin: 10mm 8mm; }',
+    'html,body{margin:0;padding:0;background:#fff;}',
+    'body{font-family:SimSun,"宋体",serif;color:#303133;-webkit-print-color-adjust:exact;print-color-adjust:exact;}',
+    // 连续排版：一单放得下就和上一单同页，放不下才顺延到下一页（类似 Word 流式分页）
+    '.bill-page{break-inside:auto;page-break-inside:auto;}',
+    '.bill-page + .bill-page{margin-top:10mm;padding-top:6mm;border-top:1px dashed #b9bec6;}',
+    '.bill-doc{position:relative;}',
+    '.bill-doc .print-void{position:absolute;top:38%;left:50%;transform:translate(-50%,-50%) rotate(-18deg);'
+      + 'font-size:80px;color:rgba(220,38,38,.35);border:6px solid rgba(220,38,38,.35);'
+      + 'padding:4px 30px;letter-spacing:14px;z-index:5;}',
+    '.bill-head{display:flex;justify-content:space-between;align-items:flex-start;line-height:1.1;}',
+    '.bill-shop-name{font-size:26px;font-weight:bold;}',
+    '.bill-tag{font-size:20px;}',
+    '.bill-meta-row{display:grid;grid-template-columns:47% 25% 28%;font-size:14px;line-height:1.2;margin-top:2px;}',
+    '.bill-meta-row>div,.bill-customer-row>div,.bill-address-row>div{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.bill-info-row{display:grid;font-size:14px;line-height:1.3;margin:2px 0;}',
+    '.bill-customer-row{grid-template-columns:40% 32% 28%;}',
+    '.bill-address-row{grid-template-columns:62% 38%;}',
+    // 表头、抬头、客户行不要单独留在页尾
+    '.bill-head,.bill-meta-row,.bill-info-row{break-after:avoid;page-break-after:avoid;}',
+    'table{width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:14px;}',
+    // 跨页时表头自动重复，方便认出续页属于哪一张单
+    'thead{display:table-header-group;}',
+    'tfoot{display:table-row-group;}',
+    'tr{page-break-inside:avoid;break-inside:avoid;}',
+    'th,td{border:1px solid #222;padding:6px 4px;text-align:center;word-break:break-all;}',
+    'th{background:#f2f2f2;}',
+    '.bill-sum-label{text-align:left;}',
+    '.bill-sign{display:flex;font-size:14px;margin-top:12px;break-inside:avoid;page-break-inside:avoid;}',
+    '.bill-sign>div:first-child{flex:0 0 60%;}',
+    '.bill-foot{margin-top:6px;font-size:11px;color:#888;text-align:right;}'
+  ].join('\n');
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">'
+    + '<title>销售单批量导出</title><style>' + css + '</style></head><body>'
+    + pages + '</body></html>';
+}
+
+function buildBatchExportPage(order, index, total, shopName, shopAddr, shopTel) {
+  const items = order.items || [];
+  let sumQty = 0;
+  let sumAmt = 0;
+  const rows = items.map(function (item) {
+    const qty = Number(item.qty) || 0;
+    const amount = item.amount === null || item.amount === undefined
+      ? Math.round(qty * (Number(item.price) || 0) * 100) / 100
+      : Number(item.amount) || 0;
+    sumQty += qty;
+    sumAmt += amount;
+    return '<tr>'
+      + '<td>' + esc(item.goods_code || '') + '</td>'
+      + '<td>' + esc(item.goods_name || '') + '</td>'
+      + '<td>' + esc(item.hide_spec ? '' : (item.spec || '')) + '</td>'
+      + '<td>' + esc(item.unit || '') + '</td>'
+      + '<td>' + esc(item.qty) + '</td>'
+      + '<td>' + money(item.price) + '</td>'
+      + '<td>' + money(amount) + '</td>'
+      + '<td>' + esc(item.make_date || '') + '</td>'
+      + '<td>' + esc(item.exp_date || '') + '</td>'
+      + '<td>' + esc(item.remark || '') + '</td>'
+      + '</tr>';
+  }).join('') || '<tr><td colspan="10">无商品明细</td></tr>';
+  sumQty = Math.round(sumQty * 100) / 100;
+  sumAmt = Math.round(sumAmt * 100) / 100;
+  const voided = Number(order.is_void) === 1;
+  return '<section class="bill-page"><div class="bill-doc">'
+    + (voided ? '<div class="print-void">作废</div>' : '')
+    + '<div class="bill-head"><div class="bill-shop-name">' + esc(shopName) + '</div>'
+    + '<div class="bill-tag">[销售单' + (Number(order.is_return) === 1 ? '·退货' : '') + ']</div></div>'
+    + '<div class="bill-meta-row"><div>' + esc(shopAddr) + '</div>'
+    + '<div>TEL：' + esc(shopTel) + '</div>'
+    + '<div>NO.:' + esc(order.order_no || '') + '</div></div>'
+    + '<div class="bill-info-row bill-customer-row">'
+    + '<div>客户：' + esc(order.customer_name || '散客') + '</div>'
+    + '<div>电话：' + esc(order.customer_tel || '') + '</div>'
+    + '<div>销售日期 ' + esc(order.bill_date || '') + '</div></div>'
+    + '<div class="bill-info-row bill-address-row">'
+    + '<div>地址：' + esc(order.customer_addr || '') + '</div>'
+    + '<div>备注：' + esc(order.remark || '') + '</div></div>'
+    + '<table><thead><tr>'
+    + '<th>编码</th><th>品名</th><th>规格</th><th>单位</th><th>数量</th>'
+    + '<th>单价</th><th>金额</th><th>生产日期</th><th>保质期至</th><th>备注</th>'
+    + '</tr></thead><tbody>' + rows + '</tbody>'
+    + '<tfoot><tr><td colspan="4" class="bill-sum-label">合计（大写）：' + esc(rmbUpper(sumAmt)) + '</td>'
+    + '<td>' + esc(sumQty) + '</td><td></td><td>' + money(sumAmt) + '</td>'
+    + '<td></td><td></td><td></td></tr></tfoot></table>'
+    + '<div class="bill-sign"><div>送货单位及经手人（盖章）：</div>'
+    + '<div>收货单位及经手人（盖章）：</div></div>'
+    + '<div class="bill-foot">第 ' + (index + 1) + ' / ' + total + ' 单</div>'
+    + '</div></section>';
+}
+
 function resetOrderFilters() {
   $('orderKw').value = '';
   $('orderFrom').value = '';
   $('orderTo').value = '';
-  loadOrders();
+  loadOrders(1);
 }
 
 function viewOrder(orderNo) {
   switchPage('detail');
   $('detailKw').value = orderNo;
-  loadDetailList();
+  loadDetailList(1);
 }
 
-async function loadDetailList() {
+async function loadDetailList(page) {
+  if (page) detailPage = Math.max(1, Number(page) || 1);
   const tbody = $('detailBody');
   tbody.innerHTML = '<tr><td colspan="13" class="text-center text-gray-400 py-6">加载中…</td></tr>';
   try {
@@ -4171,11 +4390,18 @@ async function loadDetailList() {
       kw: $('detailKw').value.trim(),
       date_from: $('detailFrom').value,
       date_to: $('detailTo').value,
-      page: 1,
-      page_size: 500
+      page: detailPage,
+      page_size: DETAIL_PAGE_SIZE
     });
     const data = await api('/order-items?' + query);
-    $('detailCountHint').textContent = '共 ' + data.total + ' 行';
+    const total = Number(data.total || 0);
+    const totalPages = Math.max(1, Math.ceil(total / DETAIL_PAGE_SIZE));
+    if (detailPage > totalPages) {
+      detailPage = totalPages;
+      return loadDetailList();
+    }
+    detailTotalPages = totalPages;
+    $('detailCountHint').textContent = '共 ' + total + ' 行';
     tbody.innerHTML = (data.items || []).length ? data.items.map(function (item) {
       return '<tr class="border-b">' +
         '<td class="border px-2 py-1 font-mono">' + esc(item.order_no) + '</td>' +
@@ -4193,16 +4419,42 @@ async function loadDetailList() {
         '<td class="border px-2 py-1">' + esc(item.remark || '') + '</td>' +
         '</tr>';
     }).join('') : '<tr><td colspan="13" class="text-center text-gray-400 py-6">暂无明细</td></tr>';
+    updateDetailPager(total);
   } catch (err) {
     tbody.innerHTML = '<tr><td colspan="13" class="text-center text-red-500 py-6">' + esc(err.message) + '</td></tr>';
   }
 }
 
+function updateDetailPager(total) {
+  const info = $('detailPageInfo');
+  const input = $('detailPageInput');
+  if (info) {
+    const from = total ? (detailPage - 1) * DETAIL_PAGE_SIZE + 1 : 0;
+    const to = Math.min(detailPage * DETAIL_PAGE_SIZE, total);
+    info.textContent = '第 ' + detailPage + ' / ' + detailTotalPages + ' 页（' + from + '-' + to + ' 行，共 ' + total + ' 行）';
+  }
+  if (input) {
+    input.value = detailPage;
+    input.max = String(detailTotalPages);
+  }
+}
+
+function gotoDetailPage(page) {
+  const target = Math.min(Math.max(1, Number(page) || 1), detailTotalPages);
+  if (target === detailPage && document.querySelectorAll('#detailBody tr').length) return;
+  return loadDetailList(target);
+}
+
+function detailFirstPage() { gotoDetailPage(1); }
+function detailPrevPage() { gotoDetailPage(detailPage - 1); }
+function detailNextPage() { gotoDetailPage(detailPage + 1); }
+function detailLastPage() { gotoDetailPage(detailTotalPages); }
+
 function resetDetailFilters() {
   $('detailKw').value = '';
   $('detailFrom').value = '';
   $('detailTo').value = '';
-  loadDetailList();
+  loadDetailList(1);
 }
 
 /* ==================== 统计 ==================== */

@@ -92,6 +92,11 @@
 }
 
 /* ===== 业务界面补充样式 ===== */
+/* 销售订单页：标题、筛选栏、表头固定不动，只有明细行滚动 */
+#page-orderList { height: calc(100vh - 84px); }
+#page-orderList .order-page-card { display: flex; flex-direction: column; height: 100%; min-height: 420px; }
+#page-orderList .order-table-wrap { min-height: 0; }
+#page-orderList .order-table thead th { position: sticky; top: 0; z-index: 6; background: #f3f4f6; box-shadow: inset 0 -1px 0 #d1d5db; }
 .price-history { font-size:11px; color:#9ca3af; line-height:1.25; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:160px; }
 /* 销售明细：新增行“＋”始终固定在左上角，横向滚动/页面滚动都不会丢 */
 #sellTable thead th { position:sticky; top:0; z-index:6; background:#f3f4f6; }
@@ -438,39 +443,54 @@
 
     <!-- ========== 订单列表 ========== -->
     <div id="page-orderList" class="hidden">
-      <div class="bg-white rounded border overflow-hidden">
-        <div class="bg-tableHeader text-white px-4 py-2 font-medium">销售订单</div>
-        <div class="p-4">
+      <div class="bg-white rounded border overflow-hidden order-page-card">
+        <div class="bg-tableHeader text-white px-4 py-2 font-medium shrink-0">销售订单</div>
+        <div class="px-4 pt-4 pb-2 shrink-0">
           <div class="flex flex-wrap gap-2 items-center mb-3 text-sm">
             <input id="orderKw" class="border px-2 py-1" placeholder="订单号 / 客户编号 / 客户">
             <input type="date" id="orderFrom" class="border px-2 py-1">
             <span class="text-gray-400">至</span>
             <input type="date" id="orderTo" class="border px-2 py-1">
-            <button onclick="loadOrders()" class="bg-primaryBlue text-white px-3 py-1 rounded">查询</button>
+            <button onclick="loadOrders(1)" class="bg-primaryBlue text-white px-3 py-1 rounded">查询</button>
             <button onclick="resetOrderFilters()" class="border px-3 py-1 rounded text-gray-600">重置</button>
             <button data-perm="orderList.batch" onclick="batchVoidOrders()" class="border border-red-300 text-red-600 px-3 py-1 rounded">批量作废</button>
             <button data-perm="orderList.batch" onclick="batchReturnOrders()" class="border border-orange-300 text-orange-600 px-3 py-1 rounded">批量退货</button>
+            <button data-perm="orderList.print" onclick="batchExportOrdersPdf()" class="border border-blue-300 text-blue-600 px-3 py-1 rounded">批量导出</button>
             <span id="batchOrderHint" class="text-xs text-gray-500">未选择</span>
             <span class="text-gray-400 text-xs ml-auto" id="orderCountHint"></span>
           </div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm border">
-              <thead class="bg-gray-100">
-                <tr>
-                  <th class="border px-2 py-2 w-10"><input type="checkbox" id="orderCheckAll" data-perm="orderList.batch" onclick="toggleAllOrderChecks(this)" title="全选"></th>
-                  <th class="border px-2 py-2">订单号</th>
-                  <th class="border px-2 py-2">销售日期</th>
-                  <th class="border px-2 py-2">开单时间</th>
-                  <th class="border px-2 py-2">客户</th>
-                  <th class="border px-2 py-2">是否退货</th>
-                  <th class="border px-2 py-2">状态</th>
-                  <th class="border px-2 py-2">数量合计</th>
-                  <th class="border px-2 py-2">总金额</th>
-                  <th class="border px-2 py-2">操作</th>
-                </tr>
-              </thead>
-              <tbody id="orderListBody"></tbody>
-            </table>
+        </div>
+        <div class="flex-1 overflow-auto px-4 order-table-wrap">
+          <table class="w-full text-sm border order-table">
+            <thead class="bg-gray-100">
+              <tr>
+                <th class="border px-2 py-2 w-10"><input type="checkbox" id="orderCheckAll" data-perm="orderList.batch" onclick="toggleAllOrderChecks(this)" title="全选"></th>
+                <th class="border px-2 py-2">订单号</th>
+                <th class="border px-2 py-2">销售日期</th>
+                <th class="border px-2 py-2 cursor-pointer select-none whitespace-nowrap" onclick="toggleOrderSort()" title="点击切换开单时间顺序/倒序">
+                  开单时间 <span id="orderSortMark" class="text-primaryBlue">↓ 新→旧</span>
+                </th>
+                <th class="border px-2 py-2">客户</th>
+                <th class="border px-2 py-2">是否退货</th>
+                <th class="border px-2 py-2">状态</th>
+                <th class="border px-2 py-2">数量合计</th>
+                <th class="border px-2 py-2">总金额</th>
+                <th class="border px-2 py-2">操作</th>
+              </tr>
+            </thead>
+            <tbody id="orderListBody"></tbody>
+          </table>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-t bg-white shrink-0 text-sm">
+          <span id="orderPageInfo" class="text-gray-500">第 1 / 1 页</span>
+          <div class="flex items-center gap-2">
+            <button onclick="orderFirstPage()" class="border px-3 py-1 rounded text-gray-600">首页</button>
+            <button onclick="orderPrevPage()" class="border px-3 py-1 rounded text-gray-600">上一页</button>
+            <span class="text-gray-500">跳到</span>
+            <input id="orderPageInput" type="number" min="1" value="1" class="border px-2 py-1 w-16 text-center" onchange="gotoOrderPage(this.value)">
+            <span class="text-gray-500">页</span>
+            <button onclick="orderNextPage()" class="border px-3 py-1 rounded text-gray-600">下一页</button>
+            <button onclick="orderLastPage()" class="border px-3 py-1 rounded text-gray-600">末页</button>
           </div>
         </div>
       </div>
@@ -486,7 +506,7 @@
             <input type="date" id="detailFrom" class="border px-2 py-1">
             <span class="text-gray-400">至</span>
             <input type="date" id="detailTo" class="border px-2 py-1">
-            <button onclick="loadDetailList()" class="bg-primaryBlue text-white px-3 py-1 rounded">查询</button>
+            <button onclick="loadDetailList(1)" class="bg-primaryBlue text-white px-3 py-1 rounded">查询</button>
             <button onclick="resetDetailFilters()" class="border px-3 py-1 rounded text-gray-600">重置</button>
             <span class="text-gray-400 text-xs ml-auto" id="detailCountHint"></span>
           </div>
@@ -511,6 +531,18 @@
               </thead>
               <tbody id="detailBody"></tbody>
             </table>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mt-3 text-sm">
+            <span id="detailPageInfo" class="text-gray-500">第 1 / 1 页</span>
+            <div class="flex items-center gap-2">
+              <button onclick="detailFirstPage()" class="border px-3 py-1 rounded text-gray-600">首页</button>
+              <button onclick="detailPrevPage()" class="border px-3 py-1 rounded text-gray-600">上一页</button>
+              <span class="text-gray-500">跳到</span>
+              <input id="detailPageInput" type="number" min="1" value="1" class="border px-2 py-1 w-16 text-center" onchange="gotoDetailPage(this.value)">
+              <span class="text-gray-500">页</span>
+              <button onclick="detailNextPage()" class="border px-3 py-1 rounded text-gray-600">下一页</button>
+              <button onclick="detailLastPage()" class="border px-3 py-1 rounded text-gray-600">末页</button>
+            </div>
           </div>
         </div>
       </div>
