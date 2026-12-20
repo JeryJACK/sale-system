@@ -682,6 +682,19 @@
         <div class="p-4">
           <div class="flex flex-wrap gap-2 items-center mb-3 text-sm">
             <input id="purchaseKw" class="border px-2 py-1" placeholder="进货单号 / 供应商">
+            <div class="relative">
+              <input id="purchaseGoodsKw" class="border px-2 py-1 w-52 pr-6" placeholder="产品名称（查该商品进货）" autocomplete="off"
+                     oninput="onPurchaseFilterNameInput(this.value)" onfocus="onPurchaseFilterNameFocus()"
+                     onkeydown="onPurchaseFilterNameKeydown(event)">
+              <button type="button" id="purchaseGoodsClear" onclick="clearPurchaseGoodsFilter()"
+                      class="hidden absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 px-1" title="清除商品筛选">×</button>
+              <div id="purchaseGoodsSuggest" class="hidden absolute left-0 top-full mt-1 z-50 bg-white border shadow max-h-64 overflow-auto text-sm w-80"></div>
+            </div>
+            <select id="purchaseSpecSel" class="border px-2 py-1 max-w-[260px]" onchange="onPurchaseFilterSpecChange()">
+              <option value="">全部规格</option>
+            </select>
+            <button type="button" id="purchaseGoodsHistoryBtn" onclick="openFilteredGoodsHistory()"
+                    class="hidden border px-3 py-1 rounded text-primaryBlue hover:bg-blue-50">商品进货汇总</button>
             <input type="date" id="purchaseFrom" class="border px-2 py-1">
             <span class="text-gray-400">至</span>
             <input type="date" id="purchaseTo" class="border px-2 py-1">
@@ -1605,8 +1618,8 @@
 
 <script src="./assets/echarts.min.js"></script>
 <script src="./config.js?v=20261120a"></script>
-<script src="./app.js?v=20261207a"></script>
-<script src="./analytics.js?v=20261207a"></script>
+<script src="./app.js?v=20261220c"></script>
+<script src="./analytics.js?v=20261220a"></script>
 </body>
 </html>
 

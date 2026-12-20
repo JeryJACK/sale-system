@@ -2568,6 +2568,7 @@ document.addEventListener('mousedown', function (event) {
   if (!event.target.closest('.spec-suggest') && !event.target.closest('.spec-cell')) closeSpecSuggest();
   if (!event.target.closest('.purchase-name-suggest') && !event.target.closest('.purchase-name-cell')) closePurchaseNameSuggest();
   if (!event.target.closest('.purchase-spec-suggest') && !event.target.closest('.purchase-spec-cell')) closePurchaseSpecSuggest();
+  if (!event.target.closest('#purchaseGoodsSuggest') && !event.target.closest('#purchaseGoodsKw')) closePurchaseGoodsSuggest();
 });
 
 function modalVisible(id) {
@@ -4769,7 +4770,7 @@ let purchaseSpecCache = {};
 
 function newPurchaseRow() {
   return {
-    goods_id: null, pid: '', pname: '', spec: '', unit: '', units: [], baseUnit: '', allowUnitEdit: false,
+    goods_id: null, pid: '', pname: '', spec: '', specArchive: '', unit: '', units: [], baseUnit: '', allowUnitEdit: false,
     qty: 1, price: '', amount: 0, makeDate: '', expDate: '', remark: '',
     shelfLifeDays: 0
   };
@@ -4811,6 +4812,7 @@ function renderPurchaseRows() {
       '<td><input class="w-full border px-1 py-1" value="' + esc(row.pid) + '" placeholder="编码" oninput="purchaseRows[' + index + '].pid=this.value" onchange="onPurchasePidChange(' + index + ')" onkeydown="if(event.key===\'Enter\'){this.blur();}"></td>' +
       '<td class="relative purchase-name-cell"><input class="w-full border px-1 py-1" value="' + esc(row.pname) + '" placeholder="品名（可模糊检索）" oninput="onPurchaseNameInput(' + index + ', this.value)" onfocus="onPurchaseNameFocus(' + index + ')" onkeydown="onPurchaseNameKeydown(event,' + index + ')"><div class="purchase-name-suggest hidden fixed z-50 bg-white border shadow max-h-64 overflow-auto text-sm"></div></td>' +
       '<td class="relative purchase-spec-cell"><div class="flex gap-1"><input class="w-full border px-1 py-1" value="' + esc(displaySpec(row)) + '" placeholder="规格（选或输）" oninput="onPurchaseSpecInput(' + index + ', this.value)" onfocus="openPurchaseSpecSuggest(' + index + ')" onkeydown="onPurchaseSpecKeydown(event,' + index + ')" onblur="onPurchaseSpecBlur(' + index + ', event)"><button type="button" class="border px-1 text-gray-600" onclick="togglePurchaseSpecSuggest(' + index + ')">选</button>' +
+        (row.goods_id ? '<button type="button" class="purchase-spec-sync border px-1 whitespace-nowrap ' + (row.specDirty ? 'border-orange-400 bg-orange-100 text-orange-700 font-medium' : 'text-gray-500') + '" title="' + (row.specDirty ? '把新规格同步写回商品档案' : '规格与档案一致') + '" onclick="syncPurchaseSpecToArchive(' + index + ')">改档</button>' : '') +
         (row.goods_id ? '<button type="button" class="border px-1 text-primaryBlue whitespace-nowrap" title="查看该商品相关进货记录" onclick="openGoodsPurchaseHistory(' + Number(row.goods_id) + ')">历史</button>' : '') +
         '</div><div class="purchase-spec-suggest hidden fixed z-50 bg-white border shadow max-h-64 overflow-auto text-sm"></div></td>' +
       '<td>' + purchaseUnitSelectHtml(row, index) + '</td>' +
@@ -5103,17 +5105,106 @@ function onPurchaseSpecInput(index, value) {
   const previous = row.spec;
   row.spec = String(value || '');
   if (row.goods_id && row.spec !== previous) {
-    row.goods_id = null;
-    row.pid = '';
-    row.unit = '';
-    row.units = [];
-    row.baseUnit = '';
-    row.allowUnitEdit = true;
-    setPurchaseCell(index, 1, '');
-    const tr = $('purchaseTableBody').rows[index];
-    if (tr && tr.cells[4]) tr.cells[4].innerHTML = purchaseUnitSelectHtml(row, index);
+    // 已有商品：保留 goods_id 与单位换算，改完回车/点“改档”统一同步回商品档案
+    row.specDirty = String(row.spec).trim() !== String(row.specArchive || '').trim();
+    paintPurchaseSpecDirty(index);
   }
   if (purchaseSpecState.index === index) renderPurchaseSpecSuggest(index);
+}
+
+function paintPurchaseSpecDirty(index) {
+  const row = purchaseRow(index);
+  const tr = $('purchaseTableBody') && $('purchaseTableBody').rows[index];
+  const cell = tr && tr.cells[3];
+  if (!row || !cell) return;
+  const input = cell.querySelector('input');
+  if (input) {
+    input.classList.toggle('border-orange-400', !!row.specDirty);
+    input.classList.toggle('bg-orange-50', !!row.specDirty);
+  }
+  const btn = cell.querySelector('.purchase-spec-sync');
+  if (btn) {
+    btn.className = 'purchase-spec-sync border px-1 whitespace-nowrap ' +
+      (row.specDirty ? 'border-orange-400 bg-orange-100 text-orange-700 font-medium' : 'text-gray-500');
+    btn.title = row.specDirty ? '把新规格同步写回商品档案' : '规格与档案一致';
+  }
+}
+
+/* 把进货行里手改的规格同步写回商品档案（单位换算一起重算，历史单据不动） */
+async function syncPurchaseSpecToArchive(index) {
+  const row = purchaseRow(index);
+  if (!row) return Promise.resolve();
+  if (!row.goods_id) { toast('这一行还没有对应商品档案，回车建档即可', 'err'); return; }
+  if (row.specBusy) return row.specPromise || Promise.resolve();
+  const spec = String(row.spec || '').trim();
+  const archive = String(row.specArchive || '').trim();
+  if (spec.toLowerCase() === archive.toLowerCase()) {
+    toast('规格与商品档案一致，无需改档', 'ok');
+    return;
+  }
+  if (!spec) {
+    toast('新规格不能为空；要清空规格请去商品资料里改', 'err');
+    return;
+  }
+  if (!(row.specOptions || []).length && row.pname) {
+    try {
+      const res = await api('/goods/specs?name=' + encodeURIComponent(String(row.pname).trim()));
+      row.specOptions = (res && (res.items || res)) || [];
+    } catch (err) { /* 拿不到规格列表就交给后端冲突校验 */ }
+  }
+  const dup = (row.specOptions || []).find(function (item) {
+    return String(item.spec || '').trim().toLowerCase() === spec.toLowerCase() && Number(item.goods_id) !== Number(row.goods_id);
+  });
+  if (dup) {
+    const useIt = await askConfirm(
+      '同品名已有规格“' + dup.spec + '”（编码 ' + (dup.code || '') + '）。直接改用这个已有规格吗？',
+      { confirmText: '改用该规格', cancelText: '不改', danger: false }
+    );
+    if (useIt) applyPurchaseGoods(index, dup);
+    return;
+  }
+  const confirmed = await askConfirm(
+    '把「' + (row.pname || '') + '」的商品档案规格从“' + (archive || '无规格') + '”改为“' + spec + '”？　改了之后：商品档案和单位换算（每袋多少 kg 等）会一起更新，以后开单按新规格折算；历史单据仍按当时快照统计，不会被改写。',
+    { confirmText: '同步到档案', cancelText: '取消', danger: false }
+  );
+  if (!confirmed) {
+    row.spec = row.specArchive || '';
+    row.specDirty = false;
+    setPurchaseCell(index, 3, displaySpec(row));
+    paintPurchaseSpecDirty(index);
+    return;
+  }
+  row.specBusy = true;
+  row.specPromise = (async function () {
+    try {
+      const goods = await api('/goods/' + Number(row.goods_id) + '/spec-sync', {
+        method: 'POST',
+        body: { spec: spec }
+      });
+      if (row.pname) { clearSpecCache(row.pname); delete purchaseSpecCache[purchaseSpecKey(row.pname)]; }
+      if (purchaseRows[index] !== row) return;
+      row.specDirty = false;
+      applyPurchaseGoods(index, {
+        goods_id: goods.id || row.goods_id,
+        code: goods.code,
+        name: goods.name || row.pname,
+        spec: goods.spec,
+        unit: goods.unit,
+        base_unit: goods.base_unit,
+        units: goods.units || [],
+        default_purchase_unit: goods.default_purchase_unit,
+        shelf_life_days: goods.shelf_life_days
+      });
+      toast('商品档案规格已同步为“' + (goods.spec || spec) + '”', 'ok');
+    } catch (err) {
+      row.specDirty = true;
+      paintPurchaseSpecDirty(index);
+      toast('改档失败：' + (err.message || err), 'err');
+    } finally {
+      row.specBusy = false;
+    }
+  })();
+  return row.specPromise;
 }
 
 function onPurchaseSpecKeydown(event, index) {
@@ -5156,6 +5247,8 @@ function onPurchaseSpecBlur(index, event) {
   if (next && next.closest && next.closest('.purchase-spec-cell')) return;
   // 空规格不因失焦自动建档，只在回车或点“新建无规格商品”时建档
   if (!String((purchaseRow(index) || {}).spec || '').trim()) return;
+  // 已有商品改了规格：不自动弹确认，保留改动等回车/点“改档”/保存时统一同步
+  if ((purchaseRow(index) || {}).specDirty) return;
   setTimeout(function () { commitPurchaseSpec(index); }, 150);
 }
 
@@ -5201,6 +5294,7 @@ function applyPurchaseGoods(index, item) {
   row.pid = item.code || '';
   row.pname = item.name || row.pname;
   row.spec = item.spec || '';
+  row.specArchive = item.spec || '';
   row.allowUnitEdit = !String(item.spec || '').trim();
   row.units = item.units || [];
   row.baseUnit = item.base_unit || item.unit || '';
@@ -5260,7 +5354,15 @@ function commitPurchaseSpec(index) {
   const spec = String(row.spec || '').trim();
   if (!name) return Promise.resolve();
   if (!spec) {
-    if (row.goods_id) return Promise.resolve();
+    if (row.goods_id) {
+      if (String(row.specArchive || '').trim()) {
+        row.spec = row.specArchive;
+        row.specDirty = false;
+        setPurchaseCell(index, 3, displaySpec(row));
+        paintPurchaseSpecDirty(index);
+      }
+      return Promise.resolve();
+    }
     if (!String(row.unit || '').trim()) {
       row.pendingNoSpec = true;
       toast('没有规格的新品，请先在“单位”里填写最小单位，如袋、件、kg', 'err');
@@ -5273,7 +5375,13 @@ function commitPurchaseSpec(index) {
     row.specPromise = emptySpecPromise;
     return emptySpecPromise;
   }
-  if (row.goods_id && String(row.spec).trim() === spec) return Promise.resolve();
+  if (row.goods_id) {
+    // 已有商品：规格没偏离档案就直接返回，偏了就“同步到档案”，不会另建重复 SKU
+    if (spec.toLowerCase() === String(row.specArchive || '').trim().toLowerCase()) {
+      return Promise.resolve();
+    }
+    return syncPurchaseSpecToArchive(index);
+  }
   const matched = (row.specOptions || []).find(function (item) {
     return String(item.spec || '').trim().toLowerCase() === spec.toLowerCase();
   });
@@ -5291,7 +5399,11 @@ async function flushPurchaseSpecs() {
   const tasks = purchaseRows.map(function (row, index) {
     if (!row.pname || !String(row.pname).trim()) return null;
     if (row.goods_id && (!row.spec || !String(row.spec).trim())) return null;
-    if (row.goods_id) return null;
+    if (row.goods_id) {
+      // 已有商品改了规格：保存前先同步写回档案，否则单据规格与档案会不一致
+      if (row.specDirty) return syncPurchaseSpecToArchive(index);
+      return null;
+    }
     return commitPurchaseSpec(index);
   }).filter(Boolean);
   await Promise.all(tasks);
@@ -5533,11 +5645,17 @@ async function loadPurchases() {
       kw: $('purchaseKw').value.trim(),
       date_from: $('purchaseFrom').value,
       date_to: $('purchaseTo').value,
+      goods_id: purchaseGoodsFilter.goodsId || '',
+      goods_name: purchaseGoodsFilter.goodsId ? '' : (purchaseGoodsFilter.name || ''),
+      spec: purchaseGoodsFilter.spec || '',
       page: 1,
       page_size: 200
     });
     const data = await api('/purchases?' + query);
-    $('purchaseCountHint').textContent = '共 ' + data.total + ' 单';
+    const filterLabel = purchaseGoodsFilter.name
+      ? '（' + purchaseGoodsFilter.name + (purchaseGoodsFilter.spec ? ' / ' + purchaseGoodsFilter.spec : '') + '）'
+      : '';
+    $('purchaseCountHint').textContent = '共 ' + data.total + ' 单' + filterLabel;
     tbody.innerHTML = (data.items || []).length ? data.items.map(function (p) {
       const voided = Number(p.is_void) === 1;
       const canEdit = !voided && stockConfig.mode === 'batch';
@@ -5685,11 +5803,185 @@ function closePurchaseDetail() {
   }
 }
 
+/* ===== 进货单列表：按产品名称 + 规格查该商品的进货历史 ===== */
+let purchaseGoodsFilter = { goodsId: 0, name: '', spec: '', items: [], active: -1, timer: null };
+
+function purchaseFilterInput() { return $('purchaseGoodsKw'); }
+
+function purchaseFilterPaintChip() {
+  const clearBtn = $('purchaseGoodsClear');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !purchaseGoodsFilter.name);
+  const historyBtn = $('purchaseGoodsHistoryBtn');
+  if (historyBtn) historyBtn.classList.toggle('hidden', !(purchaseGoodsFilter.goodsId || purchaseGoodsFilter.name));
+  const input = purchaseFilterInput();
+  if (input) input.classList.toggle('border-orange-400', !!purchaseGoodsFilter.name);
+}
+
+function closePurchaseGoodsSuggest() {
+  const box = $('purchaseGoodsSuggest');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  purchaseGoodsFilter.active = -1;
+}
+
+function onPurchaseFilterNameInput(value) {
+  const raw = String(value || '');
+  purchaseGoodsFilter.name = raw;
+  if (!raw.trim()) {
+    purchaseGoodsFilter.goodsId = 0;
+    purchaseGoodsFilter.spec = '';
+    fillPurchaseFilterSpecs([]);
+    closePurchaseGoodsSuggest();
+    purchaseFilterPaintChip();
+    return;
+  }
+  purchaseGoodsFilter.goodsId = 0;
+  purchaseGoodsFilter.spec = '';
+  purchaseFilterPaintChip();
+  clearTimeout(purchaseGoodsFilter.timer);
+  purchaseGoodsFilter.timer = setTimeout(function () { searchPurchaseFilterNames(raw.trim()); }, 200);
+}
+
+async function searchPurchaseFilterNames(kw) {
+  try {
+    const data = await api('/goods/names?kw=' + encodeURIComponent(kw) + '&limit=20');
+    purchaseGoodsFilter.items = data.items || [];
+    purchaseGoodsFilter.active = -1;
+    renderPurchaseGoodsSuggest();
+  } catch (err) { /* 联想失败不阻塞，可直接按名称模糊查询 */ }
+}
+
+function onPurchaseFilterNameFocus() {
+  if (purchaseGoodsFilter.items && purchaseGoodsFilter.items.length) renderPurchaseGoodsSuggest();
+}
+
+function renderPurchaseGoodsSuggest() {
+  const box = $('purchaseGoodsSuggest');
+  if (!box) return;
+  const items = purchaseGoodsFilter.items || [];
+  if (!items.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.innerHTML = items.map(function (item, i) {
+    return '<div class="px-2 py-1 cursor-pointer hover:bg-blue-50 border-b last:border-0" data-index="' + i + '">' +
+      '<div class="font-medium">' + esc(item.name) + '</div>' +
+      '<div class="text-[11px] text-gray-500">' + (Number(item.spec_count) > 1 ? Number(item.spec_count) + ' 个规格' : '单一规格') +
+      (item.sample_code ? ' · ' + esc(item.sample_code) : '') + '</div></div>';
+  }).join('');
+  box.classList.remove('hidden');
+  box.querySelectorAll('[data-index]').forEach(function (el) {
+    el.addEventListener('mousedown', function (event) {
+      event.preventDefault();
+      choosePurchaseFilterName(Number(el.dataset.index));
+    });
+  });
+}
+
+async function choosePurchaseFilterName(index) {
+  const item = (purchaseGoodsFilter.items || [])[index];
+  if (!item) return;
+  closePurchaseGoodsSuggest();
+  const input = purchaseFilterInput();
+  if (input) input.value = item.name;
+  purchaseGoodsFilter.name = item.name;
+  purchaseGoodsFilter.goodsId = 0;
+  purchaseGoodsFilter.spec = '';
+  purchaseFilterPaintChip();
+  try {
+    const res = await api('/goods/specs?name=' + encodeURIComponent(item.name));
+    const specs = (res && (res.items || res)) || [];
+    fillPurchaseFilterSpecs(specs);
+    if (specs.length === 1) {
+      purchaseGoodsFilter.goodsId = Number(specs[0].goods_id) || 0;
+      purchaseGoodsFilter.spec = specs[0].spec || '';
+      const sel = $('purchaseSpecSel');
+      if (sel) sel.value = String(specs[0].goods_id) + '|' + (specs[0].spec || '');
+    }
+  } catch (err) { fillPurchaseFilterSpecs([]); }
+  loadPurchases();
+}
+
+function fillPurchaseFilterSpecs(specs) {
+  const sel = $('purchaseSpecSel');
+  if (!sel) return;
+  const list = specs || [];
+  sel.innerHTML = '<option value="">全部规格</option>' + list.map(function (item) {
+    const units = item.units || [];
+    let packUnit = null;
+    units.forEach(function (u) {
+      if (Number(u.factor) > 1 && (!packUnit || Number(u.factor) > Number(packUnit.factor))) packUnit = u;
+    });
+    const pack = packUnit
+      ? '（1' + packUnit.unit + '=' + (Math.round(Number(packUnit.factor) * 1000) / 1000) + (item.base_unit || '') + '）'
+      : '';
+    return '<option value="' + Number(item.goods_id) + '|' + esc(item.spec || '') + '">' +
+      esc(item.spec || '无规格') + pack + (item.code ? ' · ' + esc(item.code) : '') + '</option>';
+  }).join('');
+  sel.classList.toggle('hidden', false);
+}
+
+function onPurchaseFilterSpecChange() {
+  const sel = $('purchaseSpecSel');
+  const raw = sel ? sel.value : '';
+  if (!raw) {
+    purchaseGoodsFilter.spec = '';
+    purchaseGoodsFilter.goodsId = 0;
+  } else {
+    const parts = raw.split('|');
+    purchaseGoodsFilter.goodsId = Number(parts[0]) || 0;
+    purchaseGoodsFilter.spec = parts.slice(1).join('|') || '';
+  }
+  purchaseFilterPaintChip();
+  loadPurchases();
+}
+
+function onPurchaseFilterNameKeydown(event) {
+  const items = purchaseGoodsFilter.items || [];
+  const box = $('purchaseGoodsSuggest');
+  const visible = box && !box.classList.contains('hidden');
+  if (event.key === 'Escape') { closePurchaseGoodsSuggest(); return; }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!visible || !items.length) return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    purchaseGoodsFilter.active = (purchaseGoodsFilter.active + delta + items.length) % items.length;
+    Array.prototype.forEach.call(box.querySelectorAll('[data-index]'), function (el, i) {
+      el.classList.toggle('bg-blue-100', i === purchaseGoodsFilter.active);
+    });
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (visible && items.length) choosePurchaseFilterName(purchaseGoodsFilter.active >= 0 ? purchaseGoodsFilter.active : 0);
+    else { closePurchaseGoodsSuggest(); loadPurchases(); }
+  }
+}
+
+function clearPurchaseGoodsFilter() {
+  purchaseGoodsFilter = { goodsId: 0, name: '', spec: '', items: [], active: -1, timer: null };
+  const input = purchaseFilterInput();
+  if (input) input.value = '';
+  fillPurchaseFilterSpecs([]);
+  closePurchaseGoodsSuggest();
+  purchaseFilterPaintChip();
+  loadPurchases();
+}
+
+/* 选中商品后直接看该商品的进货汇总（明细弹窗，可按规格切换） */
+function openFilteredGoodsHistory() {
+  if (purchaseGoodsFilter.goodsId) {
+    const sel = $('purchaseSpecSel');
+    const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    openGoodsPurchaseHistory(purchaseGoodsFilter.goodsId, (purchaseGoodsFilter.name || '') + (opt ? ' / ' + opt.textContent : ''));
+    return;
+  }
+  if (purchaseGoodsFilter.name) {
+    toast('请先在下拉里选一个具体规格，或直接看下方列表（已按品名筛选）', 'ok');
+  }
+}
+
 function resetPurchaseFilters() {
   $('purchaseKw').value = '';
   $('purchaseFrom').value = '';
   $('purchaseTo').value = '';
-  loadPurchases();
+  clearPurchaseGoodsFilter();
 }
 
 /* ==================== 库存与成本配置 ==================== */

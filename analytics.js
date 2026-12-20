@@ -70,7 +70,23 @@ function anMixedQty(value, unit, baseUnit, factor) {
   return anQtyUnit(q, unit);
 }
 
+function anQtyGroups(row) {
+  const groups = (row && Array.isArray(row.qty_groups)) ? row.qty_groups : [];
+  return groups.filter(function (g) { return Math.abs(Number(g.base) || 0) > 1e-9; });
+}
+
+function anQtyGroupsTitle(groups) {
+  return groups.map(function (g) {
+    return anMixedQty(g.base, g.unit, g.base_unit, g.factor) + (g.spec ? ' · ' + g.spec : '');
+  }).join('\n');
+}
+
 function anMaxQty(value, row) {
+  const groups = anQtyGroups(row);
+  if (groups.length > 1) {
+    const g = groups[0];
+    return anMixedQty(value, g.unit, g.base_unit, g.factor);
+  }
   const meta = anMaxUnit(row);
   const baseUnit = (row && (row.base_unit || row.unit)) || '';
   return anMixedQty(value, meta.unit, baseUnit, meta.factor);
@@ -1341,20 +1357,28 @@ function anSortRows(rows, st) {
   });
 }
 
-function anDual(cur, old, type, unit, baseUnit, factor) {
+function anDual(cur, old, type, unit, baseUnit, factor, groups) {
   const compare = !!(anOverview && anOverview.meta.compare_enabled);
   const fmt = type === 'money' ? anMoney : type === 'qty' ? anQty : type === 'pct' ? anPct : anInt;
   const f = Number(factor) || 1;
-  const qtyText = function (value) { return type === 'qty' ? anMixedQty(value, unit, baseUnit, f) : fmt(value); };
+  const list = type === 'qty' ? anQtyGroups({ qty_groups: groups }) : [];
+  const qtyText = function (value) {
+    if (type !== 'qty') return fmt(value);
+    if (list.length > 1) return anMixedQty(value, list[0].unit, list[0].base_unit, list[0].factor);
+    return anMixedQty(value, unit, baseUnit, f);
+  };
   const mixedQty = type === 'qty' && f > 1 && baseUnit && qtyText(cur).indexOf(baseUnit) >= 0;
   const qtyAlt = type === 'qty' && f > 1 && !mixedQty ? '基础 ' + anQtyUnit(cur, baseUnit) : '';
+  const moreSpecs = list.length > 1
+    ? '<em class="an-qty-alt" title="' + esc(anQtyGroupsTitle(list)) + '">另 ' + (list.length - 1) + ' 种规格 · ' + esc(list[0].spec || '') + '</em>'
+    : '';
   const gap = Number(cur) - Number(old);
   const rate = compare && Number(old) ? gap / Math.abs(Number(old)) * 100 : null;
   const rateText = !compare ? '' : rate === null ? (gap > 0 ? ' · 新增' : '') : ' · ' + (rate > 0 ? '+' : '') + rate.toFixed(0) + '%';
   const title = compare ? '<span>对比 ' + qtyText(old) + ' <i class="' + (gap > 0 ? 'up' : gap < 0 ? 'down' : '') + '">' +
     anSigned(gap, type === 'pct' ? 2 : type === 'qty' ? 2 : 0) + (type === 'pct' ? 'pp' : '') + rateText + '</i></span>' : '';
   return '<span class="an-dual"><b>' + qtyText(cur) + '</b>' +
-    (qtyAlt ? '<em class="an-qty-alt">' + qtyAlt + '</em>' : '') + title + '</span>';
+    (qtyAlt ? '<em class="an-qty-alt">' + qtyAlt + '</em>' : '') + moreSpecs + title + '</span>';
 }
 
 function anAnomaly(cur, old, type) {
@@ -1421,7 +1445,7 @@ function anRenderCustomerTable() {
     return '<tr class="' + (cur.profit < 0 ? 'is-negative' : '') + '">' +
       '<td><div class="an-name">' + esc(row.name) + anAnomaly(cur.turnover, old.turnover) + '</div><span class="an-sub">' + esc(row.code || '') +
         (row.spec ? ' · ' + esc(row.spec) : '') + ' · ' + esc(row.category || '未分类') + '</span></td>' +
-      '<td>' + anDual(cur.qty, old.qty, 'qty', row.max_unit, row.base_unit, row.max_factor) + '</td>' +
+      '<td>' + anDual(cur.qty, old.qty, 'qty', row.max_unit, row.base_unit, row.max_factor, cur.qty_groups) + '</td>' +
       '<td>' + anDual(cur.turnover, old.turnover, 'money') + '</td>' +
       '<td>' + anDual(cur.profit, old.profit, 'money') + '</td>' +
       '<td>' + anDual(cur.margin, old.margin, 'pct') + '</td>' +
@@ -1464,7 +1488,7 @@ function anRenderGoodsTable() {
     return '<tr class="' + (cur.profit < 0 ? 'is-negative' : '') + '">' +
       '<td><div class="an-name">' + esc(row.name) + anAnomaly(cur.turnover, old.turnover) + '</div><span class="an-sub">' + (row.segment === '散客' ? '散客' : '编号 ' + esc(row.id)) + '</span></td>' +
       '<td>' + anDual(cur.orders, old.orders, 'int') + '</td>' +
-      '<td>' + anDual(cur.qty, old.qty, 'qty', data.meta.max_unit, data.meta.base_unit, data.meta.max_factor) + '</td>' +
+      '<td>' + anDual(cur.qty, old.qty, 'qty', data.meta.max_unit, data.meta.base_unit, data.meta.max_factor, cur.qty_groups || data.meta.qty_groups) + '</td>' +
       '<td>' + anDual(cur.turnover, old.turnover, 'money') + '</td>' +
       '<td>' + anDual(cur.profit, old.profit, 'money') + '</td>' +
       '<td>' + anDual(cur.margin, old.margin, 'pct') + '</td>' +
