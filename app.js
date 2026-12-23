@@ -738,7 +738,7 @@ function switchPage(pageName, keepOrderEdit) {
     confirmResolver = null;
     pendingConfirm(false);
   }
-  ['productModal', 'batchModal', 'priceModal', 'customerModal', 'goodsModal', 'accountModal', 'goodsPurchaseModal', 'purchaseDetailModal', 'printPreviewModal', 'confirmModal'].forEach(function (id) {
+  ['productModal', 'batchModal', 'priceModal', 'customerModal', 'goodsModal', 'accountModal', 'goodsPurchaseModal', 'purchaseDetailModal', 'orderDetailModal', 'printPreviewModal', 'confirmModal'].forEach(function (id) {
     const modal = $(id);
     if (modal && !modal.classList.contains('hidden')) {
       modal.classList.add('hidden');
@@ -2569,6 +2569,8 @@ document.addEventListener('mousedown', function (event) {
   if (!event.target.closest('.purchase-name-suggest') && !event.target.closest('.purchase-name-cell')) closePurchaseNameSuggest();
   if (!event.target.closest('.purchase-spec-suggest') && !event.target.closest('.purchase-spec-cell')) closePurchaseSpecSuggest();
   if (!event.target.closest('#purchaseGoodsSuggest') && !event.target.closest('#purchaseGoodsKw')) closePurchaseGoodsSuggest();
+  if (!event.target.closest('#detailCustomerSuggest') && !event.target.closest('#detailCustomer')) closeDetailCustomerSuggest();
+  if (!event.target.closest('#detailGoodsSuggest') && !event.target.closest('#detailGoods')) closeDetailGoodsSuggest();
 });
 
 function modalVisible(id) {
@@ -2584,6 +2586,7 @@ document.addEventListener('keydown', function (event) {
     closePurchaseNameSuggest();
     closePurchaseSpecSuggest();
     if (modalVisible('printPreviewModal')) { closePrintPreview(); event.preventDefault(); return; }
+    if (modalVisible('orderDetailModal')) { closeOrderDetail(); event.preventDefault(); return; }
     if (modalVisible('priceModal')) { closePriceModal(); event.preventDefault(); return; }
     if (modalVisible('goodsModal')) { closeGoodsModal(); event.preventDefault(); return; }
     if (modalVisible('customerModal')) { closeCustomerModal(); event.preventDefault(); return; }
@@ -4376,19 +4379,36 @@ function resetOrderFilters() {
   loadOrders(1);
 }
 
-function viewOrder(orderNo) {
-  switchPage('detail');
-  $('detailKw').value = orderNo;
-  loadDetailList(1);
+/* 从其它页按单号跳到订单详情弹窗（统计明细、销售订单页均可复用） */
+async function viewOrder(orderNo) {
+  const no = String(orderNo || '').trim();
+  if (!no) return;
+  try {
+    const data = await api('/orders?kw=' + encodeURIComponent(no) + '&page=1&page_size=1');
+    const hit = (data.items || [])[0];
+    if (hit && hit.id) return openOrderDetail(hit.id);
+  } catch (err) { /* 落到下面的提示 */ }
+  toast('没有找到单号 ' + no, 'err');
 }
 
+/* ===== 销售明细：客户 + 商品 → 该商品的每一笔销售记录，可点进订单详情 ===== */
+let detailFilter = {
+  customerNo: 0, customerName: '',
+  goodsId: 0, goodsName: '', spec: '', goodsItems: [], goodsActive: -1,
+  customerItems: [], customerActive: -1, timer: null
+};
+
 async function loadDetailList(page) {
-  if (page) detailPage = Math.max(1, Number(page) || 1);
+  if (typeof page === 'number') detailPage = Math.max(1, Number(page) || 1);
   const tbody = $('detailBody');
+  if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="13" class="text-center text-gray-400 py-6">加载中…</td></tr>';
   try {
     const query = buildQuery({
-      kw: $('detailKw').value.trim(),
+      customer_no: detailFilter.customerNo || '',
+      goods_id: detailFilter.goodsId || '',
+      goods_name: detailFilter.goodsId ? '' : (detailFilter.goodsName || ''),
+      spec: detailFilter.spec || '',
       date_from: $('detailFrom').value,
       date_to: $('detailTo').value,
       page: detailPage,
@@ -4403,12 +4423,15 @@ async function loadDetailList(page) {
     }
     detailTotalPages = totalPages;
     $('detailCountHint').textContent = '共 ' + total + ' 行';
+    renderDetailSummary(data, total);
     tbody.innerHTML = (data.items || []).length ? data.items.map(function (item) {
-      return '<tr class="border-b">' +
-        '<td class="border px-2 py-1 font-mono">' + esc(item.order_no) + '</td>' +
+      const voided = Number(item.is_void) === 1;
+      const isReturn = Number(item.is_return) === 1;
+      return '<tr class="border-b cursor-pointer hover:bg-blue-50 ' + (voided ? 'bg-gray-100 text-gray-400' : '') + '"' +
+          ' onclick="openOrderDetail(' + Number(item.order_id) + ')">' +
+        '<td class="border px-2 py-1 font-mono">' + esc(item.order_no) + (isReturn ? ' <span class="text-xs text-red-500">退</span>' : '') + '</td>' +
         '<td class="border px-2 py-1">' + esc(item.bill_date) + '</td>' +
         '<td class="border px-2 py-1">' + (item.customer_no ? '<span class="text-xs text-primaryBlue font-mono">' + esc(item.customer_no) + '</span><br>' : '') + esc(item.customer_name) + '</td>' +
-        '<td class="border px-2 py-1">' + esc(item.goods_code) + '</td>' +
         '<td class="border px-2 py-1">' + esc(item.goods_name) + '</td>' +
         '<td class="border px-2 py-1">' + esc(item.spec) + '</td>' +
         '<td class="border px-2 py-1 text-center">' + esc(item.unit) + '</td>' +
@@ -4418,12 +4441,31 @@ async function loadDetailList(page) {
         '<td class="border px-2 py-1 text-center">' + esc(item.make_date || '') + '</td>' +
         '<td class="border px-2 py-1 text-center">' + esc(item.exp_date || '') + '</td>' +
         '<td class="border px-2 py-1">' + esc(item.remark || '') + '</td>' +
+        '<td class="border px-2 py-1 text-center"><button type="button" class="text-primaryBlue" onclick="event.stopPropagation();openOrderDetail(' + Number(item.order_id) + ')">查看订单</button></td>' +
         '</tr>';
-    }).join('') : '<tr><td colspan="13" class="text-center text-gray-400 py-6">暂无明细</td></tr>';
+    }).join('') : '<tr><td colspan="13" class="text-center text-gray-400 py-6">没有符合条件的销售记录</td></tr>';
     updateDetailPager(total);
   } catch (err) {
     tbody.innerHTML = '<tr><td colspan="13" class="text-center text-red-500 py-6">' + esc(err.message) + '</td></tr>';
   }
+}
+
+function renderDetailSummary(data, total) {
+  const box = $('detailSummary');
+  if (!box) return;
+  const parts = [];
+  const who = detailFilter.customerNo ? (detailFilter.customerName || ('客户 ' + detailFilter.customerNo)) : '全部客户';
+  const what = detailFilter.goodsId
+    ? ((detailFilter.goodsName || '') + (detailFilter.spec ? ' / ' + detailFilter.spec : ''))
+    : (detailFilter.goodsName ? ('品名含“' + detailFilter.goodsName + '”') : '全部商品');
+  parts.push('<span class="font-medium">' + esc(who) + ' · ' + esc(what) + '</span>');
+  parts.push('共 <b>' + Number(data.order_count || 0) + '</b> 张单 / <b>' + total + '</b> 行明细');
+  parts.push('金额合计 <b class="text-red-600">￥' + money(data.amount_total) + '</b>');
+  if (total && data.base_qty_total) {
+    parts.push('折合最小单位合计 <b>' + (Math.round(Number(data.base_qty_total) * 1000) / 1000) + '</b>');
+  }
+  box.innerHTML = parts.join('　·　');
+  box.classList.remove('hidden');
 }
 
 function updateDetailPager(total) {
@@ -4451,11 +4493,334 @@ function detailPrevPage() { gotoDetailPage(detailPage - 1); }
 function detailNextPage() { gotoDetailPage(detailPage + 1); }
 function detailLastPage() { gotoDetailPage(detailTotalPages); }
 
-function resetDetailFilters() {
-  $('detailKw').value = '';
-  $('detailFrom').value = '';
-  $('detailTo').value = '';
+/* --- 客户联想 --- */
+function onDetailCustomerInput(value) {
+  const raw = String(value || '');
+  detailFilter.customerName = raw;
+  detailFilter.customerNo = 0;
+  paintDetailFilterChips();
+  if (!raw.trim()) { closeDetailCustomerSuggest(); return; }
+  clearTimeout(detailFilter.timer);
+  detailFilter.timer = setTimeout(function () { searchDetailCustomers(raw.trim()); }, 200);
+}
+
+async function searchDetailCustomers(kw) {
+  try {
+    const data = await api('/customers?kw=' + encodeURIComponent(kw) + '&page_size=20');
+    detailFilter.customerItems = data.items || [];
+    detailFilter.customerActive = -1;
+    renderDetailCustomerSuggest();
+  } catch (err) { /* 联想失败不阻塞，直接用名称查询 */ }
+}
+
+function onDetailCustomerFocus() {
+  if ((detailFilter.customerItems || []).length) renderDetailCustomerSuggest();
+}
+
+function renderDetailCustomerSuggest() {
+  const box = $('detailCustomerSuggest');
+  if (!box) return;
+  const items = detailFilter.customerItems || [];
+  if (!items.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.innerHTML = items.map(function (c, i) {
+    return '<div class="px-2 py-1 cursor-pointer hover:bg-blue-50 border-b last:border-0" data-ci="' + i + '">' +
+      '<span class="font-mono text-xs text-primaryBlue mr-1">' + esc(c.customer_no) + '</span>' +
+      '<span>' + esc(c.name) + '</span>' +
+      (c.tel ? '<span class="text-[11px] text-gray-400 ml-2">' + esc(c.tel) + '</span>' : '') + '</div>';
+  }).join('');
+  box.classList.remove('hidden');
+  box.querySelectorAll('[data-ci]').forEach(function (el) {
+    el.addEventListener('mousedown', function (event) {
+      event.preventDefault();
+      chooseDetailCustomer(Number(el.dataset.ci));
+    });
+  });
+}
+
+function chooseDetailCustomer(index) {
+  const item = (detailFilter.customerItems || [])[index];
+  if (!item) return;
+  closeDetailCustomerSuggest();
+  detailFilter.customerNo = Number(item.customer_no);
+  detailFilter.customerName = item.name;
+  const input = $('detailCustomer');
+  if (input) input.value = item.name;
+  paintDetailFilterChips();
+  if (detailFilter.goodsName) loadDetailSpecOptions();
   loadDetailList(1);
+}
+
+function clearDetailCustomer() {
+  detailFilter.customerNo = 0;
+  detailFilter.customerName = '';
+  const input = $('detailCustomer');
+  if (input) input.value = '';
+  closeDetailCustomerSuggest();
+  paintDetailFilterChips();
+  loadDetailList(1);
+}
+
+function closeDetailCustomerSuggest() {
+  const box = $('detailCustomerSuggest');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  detailFilter.customerActive = -1;
+}
+
+function onDetailCustomerKeydown(event) {
+  const items = detailFilter.customerItems || [];
+  const box = $('detailCustomerSuggest');
+  const visible = box && !box.classList.contains('hidden');
+  if (event.key === 'Escape') { closeDetailCustomerSuggest(); return; }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!visible || !items.length) return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    detailFilter.customerActive = (detailFilter.customerActive + delta + items.length) % items.length;
+    Array.prototype.forEach.call(box.querySelectorAll('[data-ci]'), function (el, i) {
+      el.classList.toggle('bg-blue-100', i === detailFilter.customerActive);
+    });
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (visible && items.length) chooseDetailCustomer(detailFilter.customerActive >= 0 ? detailFilter.customerActive : 0);
+    else { closeDetailCustomerSuggest(); loadDetailList(1); }
+  }
+}
+
+/* --- 商品联想 + 规格 --- */
+function onDetailGoodsInput(value) {
+  const raw = String(value || '');
+  detailFilter.goodsName = raw;
+  detailFilter.goodsId = 0;
+  detailFilter.spec = '';
+  fillDetailSpecs([]);
+  paintDetailFilterChips();
+  if (!raw.trim()) { closeDetailGoodsSuggest(); return; }
+  clearTimeout(detailFilter.timer);
+  detailFilter.timer = setTimeout(function () { searchDetailGoodsNames(raw.trim()); }, 200);
+}
+
+async function searchDetailGoodsNames(kw) {
+  try {
+    const data = await api('/goods/names?kw=' + encodeURIComponent(kw) + '&limit=20');
+    detailFilter.goodsItems = data.items || [];
+    detailFilter.goodsActive = -1;
+    renderDetailGoodsSuggest();
+  } catch (err) { /* 直接按名称模糊查询 */ }
+}
+
+function onDetailGoodsFocus() {
+  if ((detailFilter.goodsItems || []).length) renderDetailGoodsSuggest();
+}
+
+function renderDetailGoodsSuggest() {
+  const box = $('detailGoodsSuggest');
+  if (!box) return;
+  const items = detailFilter.goodsItems || [];
+  if (!items.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.innerHTML = items.map(function (g, i) {
+    return '<div class="px-2 py-1 cursor-pointer hover:bg-blue-50 border-b last:border-0" data-gi="' + i + '">' +
+      '<div class="font-medium">' + esc(g.name) + '</div>' +
+      '<div class="text-[11px] text-gray-500">' + (Number(g.spec_count) > 1 ? Number(g.spec_count) + ' 个规格' : '单一规格') +
+      (g.sample_code ? ' · ' + esc(g.sample_code) : '') + '</div></div>';
+  }).join('');
+  box.classList.remove('hidden');
+  box.querySelectorAll('[data-gi]').forEach(function (el) {
+    el.addEventListener('mousedown', function (event) {
+      event.preventDefault();
+      chooseDetailGoods(Number(el.dataset.gi));
+    });
+  });
+}
+
+async function chooseDetailGoods(index) {
+  const item = (detailFilter.goodsItems || [])[index];
+  if (!item) return;
+  closeDetailGoodsSuggest();
+  detailFilter.goodsName = item.name;
+  detailFilter.goodsId = 0;
+  detailFilter.spec = '';
+  const input = $('detailGoods');
+  if (input) input.value = item.name;
+  await loadDetailSpecOptions();
+  paintDetailFilterChips();
+  loadDetailList(1);
+}
+
+/* 规格下拉用「历史单据里真实出现过的规格」，商品档案改了规格也不影响历史查询 */
+async function loadDetailSpecOptions() {
+  const sel = $('detailSpecSel');
+  if (sel) sel.innerHTML = '<option value="">全部规格</option>';
+  detailFilter.spec = '';
+  if (!detailFilter.goodsName && !detailFilter.goodsId) return;
+  try {
+    const data = await api('/order-items/specs?' + buildQuery({
+      customer_no: detailFilter.customerNo || '',
+      goods_id: detailFilter.goodsId || '',
+      goods_name: detailFilter.goodsId ? '' : (detailFilter.goodsName || '')
+    }));
+    fillDetailSpecs(data.items || []);
+  } catch (err) { fillDetailSpecs([]); }
+}
+
+function fillDetailSpecs(specs) {
+  const sel = $('detailSpecSel');
+  if (!sel) return;
+  const list = specs || [];
+  sel.innerHTML = '<option value="">全部规格</option>' + list.map(function (item) {
+    const spec = item.spec || '';
+    const cnt = Number(item.count || 0);
+    return '<option value="' + esc(spec) + '">' +
+      esc(spec || '无规格') + (item.unit ? ' · ' + esc(item.unit) : '') +
+      (cnt ? '（' + cnt + ' 行）' : '') + '</option>';
+  }).join('');
+}
+
+function onDetailSpecChange() {
+  const sel = $('detailSpecSel');
+  detailFilter.spec = sel ? (sel.value || '') : '';
+  paintDetailFilterChips();
+  loadDetailList(1);
+}
+
+function clearDetailGoods() {
+  detailFilter.goodsId = 0;
+  detailFilter.goodsName = '';
+  detailFilter.spec = '';
+  const input = $('detailGoods');
+  if (input) input.value = '';
+  fillDetailSpecs([]);
+  closeDetailGoodsSuggest();
+  paintDetailFilterChips();
+  loadDetailList(1);
+}
+
+function closeDetailGoodsSuggest() {
+  const box = $('detailGoodsSuggest');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  detailFilter.goodsActive = -1;
+}
+
+function onDetailGoodsKeydown(event) {
+  const items = detailFilter.goodsItems || [];
+  const box = $('detailGoodsSuggest');
+  const visible = box && !box.classList.contains('hidden');
+  if (event.key === 'Escape') { closeDetailGoodsSuggest(); return; }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!visible || !items.length) return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    detailFilter.goodsActive = (detailFilter.goodsActive + delta + items.length) % items.length;
+    Array.prototype.forEach.call(box.querySelectorAll('[data-gi]'), function (el, i) {
+      el.classList.toggle('bg-blue-100', i === detailFilter.goodsActive);
+    });
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (visible && items.length) chooseDetailGoods(detailFilter.goodsActive >= 0 ? detailFilter.goodsActive : 0);
+    else { closeDetailGoodsSuggest(); loadDetailList(1); }
+  }
+}
+
+function paintDetailFilterChips() {
+  const cBtn = $('detailCustomerClear');
+  if (cBtn) cBtn.classList.toggle('hidden', !detailFilter.customerName);
+  const gBtn = $('detailGoodsClear');
+  if (gBtn) gBtn.classList.toggle('hidden', !detailFilter.goodsName);
+  const cInput = $('detailCustomer');
+  if (cInput) cInput.classList.toggle('border-orange-400', !!detailFilter.customerName);
+  const gInput = $('detailGoods');
+  if (gInput) gInput.classList.toggle('border-orange-400', !!detailFilter.goodsName);
+}
+
+function resetDetailFilters() {
+  detailFilter.customerNo = 0;
+  detailFilter.customerName = '';
+  detailFilter.goodsId = 0;
+  detailFilter.goodsName = '';
+  detailFilter.spec = '';
+  detailFilter.customerItems = [];
+  detailFilter.goodsItems = [];
+  ['detailCustomer', 'detailGoods', 'detailFrom', 'detailTo'].forEach(function (id) {
+    const el = $(id);
+    if (el) el.value = '';
+  });
+  fillDetailSpecs([]);
+  closeDetailCustomerSuggest();
+  closeDetailGoodsSuggest();
+  paintDetailFilterChips();
+  const box = $('detailSummary');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  loadDetailList(1);
+}
+
+/* --- 订单详情弹窗 --- */
+let orderDetailCurrent = null;
+
+async function openOrderDetail(orderId) {
+  const modal = $('orderDetailModal');
+  const body = $('orderDetailBody');
+  if (!modal || !body) return;
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  $('orderDetailNo').textContent = '加载中…';
+  $('orderDetailMeta').innerHTML = '';
+  $('orderDetailCount').textContent = '';
+  $('orderDetailTotal').textContent = '';
+  body.innerHTML = '<tr><td colspan="10" class="text-center text-gray-400 py-6">加载中…</td></tr>';
+  try {
+    const order = await api('/orders/' + Number(orderId));
+    orderDetailCurrent = order;
+    const voided = Number(order.is_void) === 1;
+    $('orderDetailNo').textContent = order.order_no || '';
+    $('orderDetailMeta').innerHTML =
+      '<div class="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-1">' +
+        '<div><span class="text-gray-500">销售日期：</span>' + esc(order.bill_date || '') + '</div>' +
+        '<div><span class="text-gray-500">客户：</span>' + (order.customer_no ? '<span class="font-mono text-xs text-primaryBlue">' + esc(order.customer_no) + '</span> ' : '') + esc(order.customer_name || '') + '</div>' +
+        '<div><span class="text-gray-500">开单人：</span>' + esc(order.created_by || '-') + '</div>' +
+        '<div><span class="text-gray-500">状态：</span>' + (voided ? '<span class="text-red-500">已作废</span>' : (Number(order.is_return) === 1 ? '<span class="text-orange-600">退货单</span>' : '<span class="text-green-600">正常</span>')) + '</div>' +
+        '<div class="md:col-span-2"><span class="text-gray-500">地址：</span>' + esc(order.customer_addr || '-') + '</div>' +
+        '<div><span class="text-gray-500">电话：</span>' + esc(order.customer_tel || '-') + '</div>' +
+        '<div><span class="text-gray-500">备注：</span>' + esc(order.remark || '-') + '</div>' +
+      '</div>';
+    const items = order.items || [];
+    body.innerHTML = items.length ? items.map(function (item) {
+      return '<tr class="border-b">' +
+        '<td class="border px-2 py-1 font-mono">' + esc(item.goods_code || '') + '</td>' +
+        '<td class="border px-2 py-1">' + esc(item.goods_name || '') + '</td>' +
+        '<td class="border px-2 py-1">' + esc(item.spec || '') + '</td>' +
+        '<td class="border px-2 py-1 text-center">' + esc(item.unit || '') + '</td>' +
+        '<td class="border px-2 py-1 text-center">' + (Math.round(Number(item.qty || 0) * 1000) / 1000) + '</td>' +
+        '<td class="border px-2 py-1 text-right">' + money(item.price) + '</td>' +
+        '<td class="border px-2 py-1 text-right">' + money(item.amount) + '</td>' +
+        '<td class="border px-2 py-1 text-center">' + esc(item.make_date || '') + '</td>' +
+        '<td class="border px-2 py-1 text-center">' + esc(item.exp_date || '') + '</td>' +
+        '<td class="border px-2 py-1">' + esc(item.remark || '') + '</td>' +
+        '</tr>';
+    }).join('') : '<tr><td colspan="10" class="text-center text-gray-400 py-6">该订单没有明细</td></tr>';
+    $('orderDetailCount').textContent = '共 ' + items.length + ' 个商品';
+    $('orderDetailTotal').textContent = '￥' + money(order.total_amount);
+  } catch (err) {
+    $('orderDetailNo').textContent = '加载失败';
+    body.innerHTML = '<tr><td colspan="10" class="text-center text-red-500 py-6">' + esc(err.message) + '</td></tr>';
+  }
+}
+
+function closeOrderDetail() {
+  const modal = $('orderDetailModal');
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+  }
+}
+
+function openOrderInSale() {
+  if (!orderDetailCurrent) return;
+  const orderId = orderDetailCurrent.id;
+  closeOrderDetail();
+  startEditOrder(orderId);
 }
 
 /* ==================== 统计 ==================== */
