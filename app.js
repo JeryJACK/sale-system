@@ -43,7 +43,8 @@ let anState = {
   focusGoods: 0,
   donutBy: 'goods',
   jumpFrom: null,
-  loading: false
+  loading: false,
+  trendLabels: false
 };
 let anOverview = null;
 let anCustomer = null;
@@ -513,10 +514,33 @@ async function restoreSession() {
 }
 
 /* ==================== 初始化 ==================== */
+async function renderAppVersion() {
+  const el = $('appVersionText');
+  if (!el) return;
+  let webVersion = '';
+  let shellVersion = '';
+  try {
+    if (window.billingDesktop && window.billingDesktop.getAppInfo) {
+      const info = await window.billingDesktop.getAppInfo();
+      webVersion = (info && (info.webVersion || info.packagedWebVersion)) || '';
+      shellVersion = (info && info.version) || '';
+    }
+  } catch (e) { /* 浏览器版没有桌面接口 */ }
+  if (!webVersion) {
+    try {
+      const resp = await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' });
+      if (resp.ok) webVersion = (await resp.json()).version || '';
+    } catch (e) { /* 忽略 */ }
+  }
+  el.textContent = webVersion ? 'v' + webVersion : '';
+  el.title = '界面版本 ' + (webVersion || '-') + (shellVersion ? ' · 主程序 ' + shellVersion : '');
+}
+
 async function initApp() {
   try {
     if (!currentUser) currentUser = await api('/auth/me');
     $('currentUserName').textContent = (currentUser.display_name || currentUser.username || '') + '（' + (currentUser.username || '') + '）';
+    renderAppVersion();
     applyPermissions();
     shopInfo = await api('/shop');
     await Promise.all([refreshCustomers(), refreshGoods()]);
@@ -1122,21 +1146,51 @@ function resetNewCustomerNo() {
   if (field) field.value = '';
 }
 
+function customerZoneLabel(zone) {
+  if (zone === 'in') return '<span class="px-1.5 py-0.5 rounded bg-green-100 text-green-700">市场内</span>';
+  if (zone === 'out') return '<span class="px-1.5 py-0.5 rounded bg-orange-100 text-orange-600">市场外</span>';
+  return '<span class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">未标注</span>';
+}
+
+let customerZoneFilter = 'all';
+
+function customerZoneMatch(c) {
+  if (customerZoneFilter === 'all') return true;
+  if (customerZoneFilter === 'none') return !c.market_zone;
+  return c.market_zone === customerZoneFilter;
+}
+
 function renderCustomerManage() {
   const wrap = $('customerListWrap');
   if (!wrap) return;
+  const filterSel = $('customerMarketFilter');
+  customerZoneFilter = filterSel ? filterSel.value : 'all';
   const keyword = ($('customerSearch') ? $('customerSearch').value : '').trim().toLowerCase();
-  const list = keyword ? customers.filter(function (c) {
-    return String(c.customer_no || '').toLowerCase().indexOf(keyword) >= 0 ||
+  const list = customers.filter(function (c) {
+    if (!customerZoneMatch(c)) return false;
+    return !keyword ||
+      String(c.customer_no || '').toLowerCase().indexOf(keyword) >= 0 ||
       (c.name || '').toLowerCase().indexOf(keyword) >= 0 ||
       (c.addr || '').toLowerCase().indexOf(keyword) >= 0 ||
       (c.tel || '').indexOf(keyword) >= 0;
-  }) : customers;
+  });
 
+  const counts = { all: customers.length, in: 0, out: 0, none: 0 };
+  customers.forEach(function (c) {
+    if (c.market_zone === 'in') counts.in += 1;
+    else if (c.market_zone === 'out') counts.out += 1;
+    else counts.none += 1;
+  });
+  const hint = $('customerMarkHint');
+  if (hint) hint.textContent = '市场内 ' + counts.in + ' / 市场外 ' + counts.out + ' / 未标注 ' + counts.none;
+
+  const editable = canDo('customerManage.edit');
   wrap.innerHTML = '<table class="w-full text-sm border">' +
     '<thead class="bg-gray-100"><tr>' +
+    (editable ? '<th class="border px-2 py-2 w-8"><input type="checkbox" onclick="toggleAllCustomerRows(this.checked)"></th>' : '') +
     '<th class="border px-2 py-2">客户编号</th>' +
     '<th class="border px-2 py-2 text-left">客户名称</th>' +
+    '<th class="border px-2 py-2">市场</th>' +
     '<th class="border px-2 py-2 text-left">地址</th>' +
     '<th class="border px-2 py-2">电话</th>' +
     '<th class="border px-2 py-2">订单数</th>' +
@@ -1146,8 +1200,10 @@ function renderCustomerManage() {
     '</tr></thead><tbody>' +
     (list.length ? list.map(function (c) {
       return '<tr class="border-b hover:bg-blue-50">' +
+        (editable ? '<td class="border px-2 py-1 text-center"><input type="checkbox" class="cust-row-check" value="' + esc(c.id) + '"></td>' : '') +
         '<td class="border px-2 py-1 font-mono text-primaryBlue">' + esc(c.customer_no || '-') + '</td>' +
         '<td class="border px-2 py-1 font-medium">' + esc(c.name) + '</td>' +
+        '<td class="border px-2 py-1 text-center">' + customerZoneLabel(c.market_zone) + '</td>' +
         '<td class="border px-2 py-1 text-gray-600">' + esc(c.addr || '-') + '</td>' +
         '<td class="border px-2 py-1 text-center">' + esc(c.tel || '-') + '</td>' +
         '<td class="border px-2 py-1 text-center">' + (c.order_count || 0) + '</td>' +
@@ -1158,8 +1214,25 @@ function renderCustomerManage() {
         '<button onclick="openCustomerEdit(\'' + esc(c.id) + '\')" class="' + (canDo('customerManage.edit') ? 'text-gray-600' : (canView('customerManage.edit') ? 'text-gray-500' : 'hidden')) + ' mr-2">编辑</button>' +
         '<button onclick="deleteCustomer(\'' + esc(c.id) + '\')" class="' + permButtonClass(['customerManage.delete'], 'text-red-500') + '"' + permButtonDisabled(['customerManage.delete']) + '>停用</button>' +
         '</td></tr>';
-    }).join('') : '<tr><td colspan="8" class="text-center text-gray-400 py-6">暂无客户，请新增或到“数据导入”导入客户信息</td></tr>') +
+    }).join('') : '<tr><td colspan="' + (editable ? 10 : 9) + '" class="text-center text-gray-400 py-6">没有符合条件的客户</td></tr>') +
     '</tbody></table>';
+}
+
+function toggleAllCustomerRows(checked) {
+  document.querySelectorAll('.cust-row-check').forEach(function (box) { box.checked = !!checked; });
+}
+
+async function markCustomersMarket(zone) {
+  const ids = Array.prototype.slice.call(document.querySelectorAll('.cust-row-check:checked'))
+    .map(function (box) { return box.value; });
+  if (!ids.length) return toast('先在左侧勾选要标记的客户', 'err');
+  const label = zone === 'in' ? '市场内' : (zone === 'out' ? '市场外' : '清除标记');
+  if (!(await askConfirm('把选中的 ' + ids.length + ' 个客户设为「' + label + '」？'))) return;
+  try {
+    await api('/customers/market-zone', { method: 'POST', body: { customer_ids: ids, market_zone: zone } });
+    await refreshCustomers();
+    toast('已更新 ' + ids.length + ' 个客户的市场归属', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 async function addCustomer() {
@@ -1172,12 +1245,14 @@ async function addCustomer() {
         name: name,
         addr: $('newCustomerAddr').value.trim(),
         tel: $('newCustomerTel').value.trim(),
-        remark: $('newCustomerRemark').value.trim()
+        remark: $('newCustomerRemark').value.trim(),
+        market_zone: $('newCustomerMarket') ? $('newCustomerMarket').value : ''
       }
     });
     ['newCustomerNo', 'newCustomerName', 'newCustomerAddr', 'newCustomerTel', 'newCustomerRemark'].forEach(function (id) {
       $(id).value = '';
     });
+    if ($('newCustomerMarket')) $('newCustomerMarket').value = '';
     await refreshCustomers();
     toast('客户已新增，客户编号由数据库自动生成', 'ok');
   } catch (err) { toast(err.message, 'err'); }
@@ -1191,6 +1266,7 @@ function openCustomerEdit(id) {
   $('editCustomerName').value = customer.name || '';
   $('editCustomerAddr').value = customer.addr || '';
   $('editCustomerTel').value = customer.tel || '';
+  if ($('editCustomerMarket')) $('editCustomerMarket').value = customer.market_zone || '';
   $('editCustomerRemark').value = customer.remark || '';
   const modal = $('customerModal');
   modal.classList.remove('hidden');
@@ -1212,7 +1288,8 @@ async function saveCustomerEdit() {
         name: $('editCustomerName').value.trim(),
         addr: $('editCustomerAddr').value.trim(),
         tel: $('editCustomerTel').value.trim(),
-        remark: $('editCustomerRemark').value.trim()
+        remark: $('editCustomerRemark').value.trim(),
+        market_zone: $('editCustomerMarket') ? $('editCustomerMarket').value : ''
       }
     });
     closeCustomerModal();

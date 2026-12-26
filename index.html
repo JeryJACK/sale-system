@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>进销存打单系统</title>
 <link rel="stylesheet" href="./assets/tailwind.css?v=20261117t">
-<link rel="stylesheet" href="./analytics.css?v=20261207a">
+<link rel="stylesheet" href="./analytics.css?v=20261226f">
 <style>
 /* 菜单与滚动条等自定义样式（Tailwind 已预编译为 assets/tailwind.css） */
 .side-item-active { background-color: #2488c8; color:#fff; }
@@ -213,7 +213,7 @@
   </div>
   <div class="flex-1"></div>
   <div class="flex items-center gap-4 text-sm">
-    <span class="text-xs text-white/60">v1.3.36</span>
+    <span id="appVersionText" class="text-xs text-white/60" title="界面版本">v—</span>
     <span><span id="currentUserName">--</span></span>
     <button onclick="doLogout()" class="border border-white/40 rounded px-3 py-1 text-xs hover:bg-white/10">退出</button>
   </div>
@@ -584,10 +584,28 @@
             <input id="newCustomerAddr" class="border px-3 py-1" placeholder="客户地址">
             <input id="newCustomerTel" class="border px-3 py-1" placeholder="客户电话">
             <input id="newCustomerRemark" class="border px-3 py-1" placeholder="备注">
+            <select id="newCustomerMarket" class="border px-2 py-1" title="市场归属">
+              <option value="">未标注</option>
+              <option value="in">市场内</option>
+              <option value="out">市场外</option>
+            </select>
             <button data-perm="customerManage.create,sale.customer" onclick="addCustomer()" class="bg-primaryBlue text-white px-3 py-1 rounded">新增客户</button>
             </div>
             <span class="flex-1"></span>
+            <select id="customerMarketFilter" class="border px-2 py-1" onchange="renderCustomerManage()" title="按市场归属筛选">
+              <option value="all">全部市场</option>
+              <option value="in">只看市场内</option>
+              <option value="out">只看市场外</option>
+              <option value="none">只看未标注</option>
+            </select>
             <input id="customerSearch" class="border px-2 py-1" placeholder="搜索编号/名称" oninput="renderCustomerManage()">
+          </div>
+          <div class="flex flex-wrap gap-2 mb-2 items-center text-sm" data-perm="customerManage.edit">
+            <span class="text-gray-500">批量标记（先勾选左侧客户）：</span>
+            <button type="button" onclick="markCustomersMarket('in')" class="border px-3 py-1 rounded text-green-700 border-green-600">设为市场内</button>
+            <button type="button" onclick="markCustomersMarket('out')" class="border px-3 py-1 rounded text-orange-600 border-orange-500">设为市场外</button>
+            <button type="button" onclick="markCustomersMarket('')" class="border px-3 py-1 rounded text-gray-600">清除标记</button>
+            <span id="customerMarkHint" class="text-xs text-gray-500"></span>
           </div>
           <div id="customerListWrap" class="overflow-x-auto"></div>
         </div>
@@ -780,17 +798,13 @@
           </div>
 
           <div class="an-filter-block an-compare-block">
-            <label class="an-switch"><input type="checkbox" id="anCompare"><span class="an-switch-track"><i></i></span><b>开启对比周期</b></label>
-            <div class="an-compare-body">
-              <select id="anCompareMode" class="an-input an-select">
-                <option value="same">同期对比（自动对齐上一年）</option>
-                <option value="custom">自选对比</option>
+            <span class="an-label">对比方式</span>
+            <div class="an-inline">
+              <select id="anCompareSel" class="an-input an-select" title="同比=去年同期；环比=紧邻的上一等长周期">
+                <option value="none">不对比</option>
+                <option value="yoy">同比（去年同期）</option>
+                <option value="prev">环比（上一周期）</option>
               </select>
-              <div class="an-date-line an-compare-dates" id="anCompareDates">
-                <input type="date" id="anCompareFrom" class="an-input" disabled>
-                <span class="an-date-sep">至</span>
-                <input type="date" id="anCompareTo" class="an-input" disabled>
-              </div>
             </div>
           </div>
 
@@ -809,6 +823,18 @@
                 </div>
                 <div id="anCustomerMenu" class="an-picker-menu hidden"></div>
               </div>
+            </div>
+          </div>
+
+          <div class="an-filter-block">
+            <span class="an-label">市场范围</span>
+            <div class="an-inline">
+              <select id="anMarket" class="an-input an-select">
+                <option value="all">全部市场</option>
+                <option value="in">只看市场内</option>
+                <option value="out">只看市场外</option>
+                <option value="none">只看未标注</option>
+              </select>
             </div>
           </div>
 
@@ -835,6 +861,15 @@
                 <option value="positive">只看正毛利</option>
                 <option value="negative">只看负毛利</option>
               </select>
+              <span class="an-label" style="margin-left:4px">趋势粒度</span>
+              <select id="anGran" class="an-input an-select" title="趋势图按什么周期分组，对比期按同一“第N周/第N月/第N季”对齐">
+                <option value="">自动</option>
+                <option value="day">按日</option>
+                <option value="week">按周</option>
+                <option value="month">按月</option>
+                <option value="quarter">按季度</option>
+                <option value="year">按年</option>
+              </select>
             </div>
           </div>
         </div>
@@ -857,6 +892,7 @@
         </div>
 
         <div id="anKpis" class="an-kpis"></div>
+        <div id="anZoneCompare" class="an-zone-compare"></div>
 
         <div id="anViewRank" class="an-view hidden">
           <div class="an-grid">
@@ -904,10 +940,15 @@
             </section>
             <section class="an-card an-col-12">
               <div class="an-card-head">
-                <div><h2>消费趋势</h2><p>本期与对比期按日对齐，虚线为对比期</p></div>
-                <span id="anCustomerTrendHint" class="an-muted"></span>
+                <div><h2>消费趋势</h2><p>同比对齐去年同期、环比对齐上一周期，虚线为对比</p></div>
+                <div class="an-head-actions">
+                  <span id="anCustomerTrendHint" class="an-muted"></span>
+                  <button type="button" class="an-text-btn an-trend-label-btn" onclick="anToggleTrendLabels()">显示数值</button>
+                  <button type="button" class="an-text-btn" onclick="anExportTrend('customer')">导出数据</button>
+                </div>
               </div>
-              <div id="anCustomerTrend" class="an-chart an-h260"></div>
+              <div id="anCustomerTrendStrip" class="an-trend-strip"></div>
+              <div id="anCustomerTrend" class="an-chart an-h280"></div>
             </section>
           </div>
           <section class="an-card an-table-card">
@@ -941,10 +982,15 @@
             </section>
             <section class="an-card an-col-12">
               <div class="an-card-head">
-                <div><h2>销量 / 毛利趋势</h2><p>本期与对比期按日对齐，虚线为对比期</p></div>
-                <span id="anGoodsTrendHint" class="an-muted"></span>
+                <div><h2>销量 / 毛利趋势</h2><p>同比对齐去年同期、环比对齐上一周期，虚线为对比</p></div>
+                <div class="an-head-actions">
+                  <span id="anGoodsTrendHint" class="an-muted"></span>
+                  <button type="button" class="an-text-btn an-trend-label-btn" onclick="anToggleTrendLabels()">显示数值</button>
+                  <button type="button" class="an-text-btn" onclick="anExportTrend('goods')">导出数据</button>
+                </div>
               </div>
-              <div id="anGoodsTrend" class="an-chart an-h260"></div>
+              <div id="anGoodsTrendStrip" class="an-trend-strip"></div>
+              <div id="anGoodsTrend" class="an-chart an-h280"></div>
             </section>
           </div>
           <section class="an-card an-table-card">
@@ -1312,6 +1358,13 @@
       <div><label class="block mb-1">客户名称</label><input id="editCustomerName" data-perm="customerManage.edit" class="border w-full px-3 py-2"></div>
       <div><label class="block mb-1">地址</label><input id="editCustomerAddr" data-perm="customerManage.edit" class="border w-full px-3 py-2"></div>
       <div><label class="block mb-1">电话</label><input id="editCustomerTel" data-perm="customerManage.edit" class="border w-full px-3 py-2"></div>
+      <div><label class="block mb-1">市场归属（统计按市场内/外对比）</label>
+        <select id="editCustomerMarket" data-perm="customerManage.edit" class="border w-full px-3 py-2">
+          <option value="">未标注</option>
+          <option value="in">市场内</option>
+          <option value="out">市场外</option>
+        </select>
+      </div>
       <div><label class="block mb-1">备注</label><input id="editCustomerRemark" data-perm="customerManage.edit" class="border w-full px-3 py-2"></div>
       <div class="flex justify-end gap-2">
         <button onclick="closeCustomerModal()" class="border px-4 py-1.5 rounded">取消</button>
@@ -1679,8 +1732,8 @@
 
 <script src="./assets/echarts.min.js"></script>
 <script src="./config.js?v=20261120a"></script>
-<script src="./app.js?v=20261223a"></script>
-<script src="./analytics.js?v=20261220a"></script>
+<script src="./app.js?v=20261226f"></script>
+<script src="./analytics.js?v=20261226f"></script>
 </body>
 </html>
 

@@ -21,15 +21,6 @@ function anParseDate(text) {
   return isNaN(d.getTime()) ? null : d;
 }
 
-function anShiftYear(text, years) {
-  const d = anParseDate(text);
-  if (!d) return '';
-  const day = d.getDate();
-  d.setFullYear(d.getFullYear() + years);
-  if (d.getDate() !== day) d.setDate(0);
-  return anLocalDate(d);
-}
-
 function anMoney(value) {
   const n = Number(value) || 0;
   return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -161,19 +152,12 @@ function anBindOnce() {
       anLoad();
     });
   });
-  $('anCompare').addEventListener('change', function () {
+  $('anCompareSel').addEventListener('change', function () {
     anSyncCompare(true);
     anLoad();
   });
-  $('anCompareMode').addEventListener('change', function () {
-    anSyncCompare(true);
-    anLoad();
-  });
-  ['anCompareFrom', 'anCompareTo'].forEach(function (id) {
-    $(id).addEventListener('change', function () { anLoad(); });
-  });
-  ['anSegment', 'anCategory', 'anProfitFilter'].forEach(function (id) {
-    $(id).addEventListener('change', function () { anLoad(); });
+  ['anSegment', 'anCategory', 'anProfitFilter', 'anMarket', 'anGran'].forEach(function (id) {
+    if ($(id)) $(id).addEventListener('change', function () { anLoad(); });
   });
   $('anIncludeReturns').addEventListener('change', function () { anLoad(); });
   $('anQuick').addEventListener('click', function (event) {
@@ -256,21 +240,9 @@ function anApplyQuick(type) {
   anLoad();
 }
 
-function anSyncCompare(force) {
-  const enabled = $('anCompare').checked;
-  const mode = $('anCompareMode').value;
+function anSyncCompare() {
   const start = $('anFrom').value;
   const end = $('anTo').value;
-  if (mode === 'same') {
-    $('anCompareFrom').value = anShiftYear(start, -1);
-    $('anCompareTo').value = anShiftYear(end, -1);
-  } else if (force || !$('anCompareFrom').value) {
-    if (!$('anCompareFrom').value) $('anCompareFrom').value = anShiftYear(start, -1);
-    if (!$('anCompareTo').value) $('anCompareTo').value = anShiftYear(end, -1);
-  }
-  $('anCompareFrom').disabled = !enabled || mode === 'same';
-  $('anCompareTo').disabled = !enabled || mode === 'same';
-  $('anCompareMode').disabled = !enabled;
   if (start && end) {
     const s = anParseDate(start);
     const e = anParseDate(end);
@@ -373,14 +345,13 @@ function anReset() {
   const now = new Date();
   $('anFrom').value = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-01';
   $('anTo').value = todayStr();
-  $('anCompare').checked = false;
-  $('anCompareMode').value = 'same';
-  $('anCompareFrom').value = '';
-  $('anCompareTo').value = '';
+  $('anCompareSel').value = 'none';
   $('anSegment').value = 'all';
   $('anCategory').value = '';
   $('anIncludeReturns').checked = true;
   $('anProfitFilter').value = 'all';
+  if ($('anGran')) $('anGran').value = '';
+  if ($('anMarket')) $('anMarket').value = 'all';
   $('anGoodsSearch').value = '';
   $('anCustomerSearch').value = '';
   anGoodsIds = [];
@@ -402,21 +373,27 @@ function anReset() {
 }
 
 /* ---------------- 请求 ---------------- */
+function anCompareMode() {
+  const sel = $('anCompareSel');
+  return sel ? sel.value : 'none';
+}
+
 function anBaseQuery(extra) {
   const params = {
     date_from: $('anFrom').value,
     date_to: $('anTo').value,
-    compare: $('anCompare').checked ? 'true' : 'false',
-    compare_mode: $('anCompareMode').value,
-    compare_from: $('anCompareFrom').value,
-    compare_to: $('anCompareTo').value,
+    compare: anCompareMode() === 'none' ? 'false' : 'true',
+    compare_mode: anCompareMode() === 'prev' ? 'prev' : 'yoy',
     customer_ids: anCustomerNos.join(','),
     segment: $('anSegment').value,
     goods_ids: anGoodsIds.join(','),
     category: $('anCategory').value,
     include_returns: $('anIncludeReturns').checked ? 'true' : 'false',
-    profit_filter: $('anProfitFilter').value
+    profit_filter: $('anProfitFilter').value,
+    market: $('anMarket') ? $('anMarket').value : 'all'
   };
+  const gran = $('anGran') ? $('anGran').value : '';
+  if (gran) params.gran = gran;
   if (extra) Object.keys(extra).forEach(function (key) {
     if (extra[key] !== undefined && extra[key] !== null && extra[key] !== '') params[key] = extra[key];
   });
@@ -517,6 +494,7 @@ function anSyncViewVisibility() {
 /* ---------------- 渲染 ---------------- */
 function anRenderAll() {
   anRenderKpis();
+  anRenderZoneCompare();
   anRenderPeriod();
   if (anState.view === 'rank') {
     anRenderRankChart();
@@ -541,9 +519,58 @@ function anRenderAll() {
   anResizeCharts();
 }
 
+function anPickZone(zone) {
+  const sel = $('anMarket');
+  if (!sel) return;
+  sel.value = zone;
+  anLoad();
+}
+
+function anZoneRate(gap) {
+  if (!gap || gap.rate === null || gap.rate === undefined) return '';
+  const up = gap.rate >= 0;
+  return ' <span class="' + (up ? 'text-green-600' : 'text-red-500') + ' text-xs">' +
+    (up ? '↑' : '↓') + Math.abs(gap.rate).toFixed(1) + '%</span>';
+}
+
+function anRenderZoneCompare() {
+  const box = $('anZoneCompare');
+  if (!box) return;
+  const zones = (anOverview && anOverview.zones) || [];
+  if (!zones.length) { box.innerHTML = ''; return; }
+  const compare = !!(anOverview.meta && anOverview.meta.compare_enabled);
+  const active = $('anMarket') ? $('anMarket').value : 'all';
+  const colorOf = { in: '#16a34a', out: '#f97316', none: '#94a3b8' };
+  const rows = zones.map(function (z) {
+    const cur = z.current || {};
+    const cls = active === z.zone ? ' is-active' : '';
+    return '<tr class="an-zone-row' + cls + '" onclick="anPickZone(\'' + z.zone + '\')" title="点击只看这一段">' +
+      '<td class="an-zone-name"><i style="background:' + (colorOf[z.zone] || '#94a3b8') + '"></i>' + z.label + '</td>' +
+      '<td class="text-right font-medium">￥' + money(cur.turnover) + (compare ? anZoneRate(z.turnover) : '') + '</td>' +
+      '<td class="text-right">' + Number(z.share || 0).toFixed(1) + '%</td>' +
+      '<td class="text-right">￥' + money(cur.cost) + '</td>' +
+      '<td class="text-right">￥' + money(cur.profit) + '</td>' +
+      '<td class="text-right">' + Number(cur.margin || 0).toFixed(2) + '%</td>' +
+      '<td class="text-right">' + anInt(cur.orders) + '</td>' +
+      '<td class="text-right">' + anInt(z.customers) + '</td>' +
+      '<td class="text-right">￥' + money(cur.avg_order) + '</td>' +
+      '</tr>';
+  }).join('');
+  const unknown = zones.filter(function (z) { return z.zone === 'none'; })[0];
+  const tip = unknown && Number(unknown.current && unknown.current.turnover || 0) > 0
+    ? '<span class="an-zone-tip">未标注客户还有营业额，去「客户管理」按市场归属标记后对比才准</span>' : '';
+  box.innerHTML = '<div class="an-zone-head"><b>市场内外对比</b>' + tip +
+    (active !== 'all' ? '<button type="button" class="an-zone-clear" onclick="anPickZone(\'all\')">显示全部市场</button>' : '') +
+    '</div>' +
+    '<table class="an-zone-table"><thead><tr>' +
+    '<th>市场</th><th class="text-right">销售额</th><th class="text-right">占比</th><th class="text-right">成本</th>' +
+    '<th class="text-right">毛利</th><th class="text-right">毛利率</th><th class="text-right">订单</th>' +
+    '<th class="text-right">客户数</th><th class="text-right">客单价</th>' +
+    '</tr></thead><tbody>' + rows + '</tbody></table>';
+}
+
 function anRenderPeriod() {
-  const meta = anOverview && anOverview.meta;
-  if (!meta) { $('anPeriodLabel').textContent = ''; return; }
+  const meta = anOverview && anOverview.meta;  if (!meta) { $('anPeriodLabel').textContent = ''; return; }
   let text = meta.from + ' ~ ' + meta.to;
   if (meta.compare_enabled) text += '　对比 ' + meta.compare_from + ' ~ ' + meta.compare_to;
   $('anPeriodLabel').textContent = text;
@@ -890,9 +917,78 @@ function anRenderGoodsDonut() {
 }
 
 /* ---------------- 趋势图 ---------------- */
+function anTrendQtyText(value, meta) {
+  const f = Number(meta.max_factor) || 1;
+  const unit = meta.max_unit || '';
+  return anQty((Number(value) || 0) / f) + (unit ? ' ' + unit : '');
+}
+
+function anTrendValueText(value, metric, meta) {
+  return metric === 'qty' ? anTrendQtyText(value, meta) : anMoney(value);
+}
+
+function anTrendRate(cur, old) {
+  if (!Number(old)) return Number(cur) ? '新增' : '—';
+  const rate = (Number(cur) - Number(old)) / Math.abs(Number(old)) * 100;
+  return (rate > 0 ? '+' : '') + rate.toFixed(1) + '%';
+}
+
+function anTrendArrow(diff) {
+  if (Number(diff) > 0) return ' ↑';
+  if (Number(diff) < 0) return ' ↓';
+  return '';
+}
+
+function anTrendSum(list, metric) {
+  return (list || []).reduce(function (sum, row) {
+    return sum + (Number(row && row[metric]) || 0);
+  }, 0);
+}
+
+/* 趋势卡顶部概览：本期合计 / 对比合计 / 差额 / 增速 */
+function anTrendStripHtml(trend, meta) {
+  const metric = anState.metric;
+  const compare = !!(trend && trend.compare && trend.compare.length);
+  const cur = anTrendSum(trend && trend.current, metric);
+  const old = anTrendSum(trend && trend.compare, metric);
+  const diff = cur - old;
+  const modeLabel = trend && trend.compare_mode === 'prev' ? '环比' : '同比';
+  const items = [
+    '<span class="an-trend-sum-item"><i>本期合计</i><b>' + esc(anTrendValueText(cur, metric, meta || {})) + '</b></span>'
+  ];
+  if (compare) {
+    items.push('<span class="an-trend-sum-item"><i>' + modeLabel + '期合计</i><b>' + esc(anTrendValueText(old, metric, meta || {})) + '</b></span>');
+    items.push('<span class="an-trend-sum-item ' + anDeltaClass(diff) + '"><i>差额</i><b>' +
+      esc((diff > 0 ? '+' : diff < 0 ? '-' : '') + anTrendValueText(Math.abs(diff), metric, meta || {}) + anTrendArrow(diff)) + '</b></span>');
+    items.push('<span class="an-trend-sum-item ' + anDeltaClass(diff) + '"><i>' + modeLabel + '增速</i><b>' +
+      esc(anTrendRate(cur, old)) + '</b></span>');
+  } else {
+    const avg = trend && trend.current && trend.current.length ? cur / trend.current.length : 0;
+    items.push('<span class="an-trend-sum-item"><i>期均</i><b>' + esc(anTrendValueText(avg, metric, meta || {})) + '</b></span>');
+  }
+  return items.join('');
+}
+
+function anTrendTooltipHtml(index, labels, current, old, compare, metric, meta) {
+  const row = current[index] || {};
+  const cmp = old[index] || {};
+  let text = '<div style="font-weight:700;margin-bottom:4px">' + esc(labels[index] || '') + '</div>';
+  text += '<div>本期 <b>' + esc(anTrendValueText(row[metric], metric, meta)) + '</b></div>';
+  if (compare && cmp.label) {
+    const diff = (Number(row[metric]) || 0) - (Number(cmp[metric]) || 0);
+    const color = diff > 0 ? '#ff8f8f' : diff < 0 ? '#63e0a4' : '#cfd8e6';
+    text += '<div>对比 ' + esc(cmp.label) + ' ' + esc(anTrendValueText(cmp[metric], metric, meta)) + '</div>';
+    text += '<div style="margin-top:4px">差额 <span style="color:' + color + '">' +
+      esc((diff > 0 ? '+' : diff < 0 ? '-' : '') + anTrendValueText(Math.abs(diff), metric, meta) + anTrendArrow(diff)) +
+      '</span></div>';
+    text += '<div>增速 <span style="color:' + color + '">' + esc(anTrendRate(row[metric], cmp[metric])) + '</span></div>';
+  }
+  return text;
+}
+
 function anTrendOption(trend, meta) {
   meta = meta || {};
-  const compare = !!(anOverview && anOverview.meta.compare_enabled);
+  const compare = !!(trend && trend.compare && trend.compare.length);
   const current = (trend && trend.current) || [];
   const old = (trend && trend.compare) || [];
   const labels = current.length ? current.map(function (r) { return r.label; }) : old.map(function (r) { return r.label; });
@@ -900,31 +996,40 @@ function anTrendOption(trend, meta) {
   const metric = anState.metric;
   const f = metric === 'qty' ? (Number(meta.max_factor) || 1) : 1;
   const curValues = labels.map(function (_, index) { return current[index] ? (Number(current[index][metric]) || 0) / f : null; });
-  const oldValues = labels.map(function (_, index) { return old[index] ? (Number(old[index][metric]) || 0) / f : null; });
+  const oldValues = labels.map(function (_, index) { return old[index] && old[index].label ? (Number(old[index][metric]) || 0) / f : null; });
+  const compareLabel = trend && trend.compare_mode === 'prev' ? '环比' : '同比';
+  const dense = labels.length > 12;
   return {
+    animationDuration: 420,
     tooltip: {
       trigger: 'axis',
-      backgroundColor: 'rgba(18,35,63,.94)',
+      backgroundColor: 'rgba(18,35,63,.95)',
       borderWidth: 0,
-      textStyle: { color: '#fff', fontSize: 11 },
+      padding: [8, 10],
+      textStyle: { color: '#fff', fontSize: 11, lineHeight: 17 },
+      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(47,111,237,.07)' } },
       formatter: function (params) {
         const index = params[0] ? params[0].dataIndex : 0;
-        let text = '<b>' + esc(labels[index] || '') + '</b>';
-        if (current[index]) text += '<br/>本期' + (metric === 'qty' ? '销量 ' + anMaxQtyDetail(current[index][metric], meta) : ' ' + anMetricFormat(current[index][metric]));
-        if (compare && old[index]) text += '<br/>对比 ' + esc(old[index].label) + ' ' +
-          (metric === 'qty' ? anMaxQtyDetail(old[index][metric], meta) : anMetricFormat(old[index][metric]));
-        return text;
+        return anTrendTooltipHtml(index, labels, current, old, compare, metric, meta);
       }
     },
-    legend: compare ? { top: 0, right: 8, itemWidth: 12, itemHeight: 8, textStyle: { fontSize: 10, color: '#61728a' } } : undefined,
-    grid: { left: 12, right: 22, top: compare ? 30 : 18, bottom: 24, containLabel: true },
+    legend: compare ? {
+      top: 0, right: 8, itemWidth: 12, itemHeight: 8, itemGap: 14,
+      textStyle: { fontSize: 10, color: '#61728a' },
+      data: ['本期', compareLabel]
+    } : undefined,
+    grid: { left: 12, right: 22, top: compare ? 34 : 20, bottom: dense ? 46 : 26, containLabel: true },
     xAxis: {
       type: 'category',
-      boundaryGap: false,
       data: labels,
       axisLine: { lineStyle: { color: '#dfe6f0' } },
       axisTick: { show: false },
-      axisLabel: { color: '#8a98ab', fontSize: 9, interval: 'auto' }
+      axisLabel: {
+        color: '#8a98ab', fontSize: 9,
+        interval: dense ? 'auto' : 0,
+        rotate: labels.length > 14 ? 40 : 0,
+        hideOverlap: true
+      }
     },
     yAxis: {
       type: 'value',
@@ -934,27 +1039,51 @@ function anTrendOption(trend, meta) {
     series: [
       {
         name: '本期',
-        type: 'line',
-        smooth: true,
-        symbol: 'circle',
-        symbolSize: 5,
-        showSymbol: labels.length <= 20,
-        connectNulls: false,
-        lineStyle: { width: 2.4, color: AN_COLORS[0] },
-        itemStyle: { color: AN_COLORS[0] },
-        areaStyle: { color: 'rgba(47,111,237,.07)' },
+        type: 'bar',
+        barMaxWidth: 26,
+        barCategoryGap: '35%',
+        itemStyle: {
+          borderRadius: [3, 3, 0, 0],
+          color: {
+            type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [{ offset: 0, color: '#5b8ff0' }, { offset: 1, color: '#cfe0ff' }]
+          }
+        },
+        emphasis: { itemStyle: { color: '#2f6fed' } },
+        label: anState.trendLabels && labels.length <= 40 ? {
+          show: true,
+          position: 'top',
+          distance: 2,
+          color: '#5b708b',
+          fontSize: 9,
+          formatter: function (p) {
+            const v = Number(p.value) || 0;
+            return metric === 'qty' ? anQty(v) : anMoneyAxis(v);
+          }
+        } : { show: false },
         data: curValues,
-        markLine: undefined
+        markLine: labels.length >= 3 ? {
+          silent: true, symbol: 'none',
+          lineStyle: { type: 'dashed', color: '#c3ccda', width: 1 },
+          label: {
+            color: '#8a98ab', fontSize: 9, position: 'insideEndTop',
+            formatter: function () { return '均值 ' + anTrendValueText(anTrendSum(current, metric) / (current.length || 1), metric, meta); }
+          },
+          data: [{ type: 'average' }]
+        } : undefined
       }
     ].concat(compare ? [{
-      name: '对比期',
+      name: compareLabel,
       type: 'line',
-      smooth: true,
-      symbol: 'none',
+      smooth: false,
+      symbol: 'circle',
+      symbolSize: labels.length > 20 ? 0 : 5,
+      showSymbol: labels.length <= 20,
       connectNulls: false,
       lineStyle: { width: 1.8, type: 'dashed', color: AN_COLORS[2] },
-      itemStyle: { color: AN_COLORS[2] },
-      data: oldValues
+      itemStyle: { color: AN_COLORS[2], borderColor: '#fff', borderWidth: 1 },
+      data: oldValues,
+      z: 6
     }] : [])
   };
 }
@@ -1002,7 +1131,9 @@ function anRenderCustomerTrend() {
   if (!data) return anPlaceholder('anCustomerTrend');
   const option = anTrendOption(data.trend, data.meta || {});
   if (!option) { hint.textContent = '暂无趋势'; return anPlaceholder('anCustomerTrend'); }
-  hint.textContent = '粒度：' + anGranLabel(data.trend.gran);
+  hint.textContent = anTrendHintText(data.trend);
+  const strip = $('anCustomerTrendStrip');
+  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {});
   anChart('anCustomerTrend').setOption(option, true);
   anBindTrendClick('anCustomerTrend', data.trend);
 }
@@ -1013,13 +1144,71 @@ function anRenderGoodsTrend() {
   if (!data) return anPlaceholder('anGoodsTrend');
   const option = anTrendOption(data.trend, data.meta || {});
   if (!option) { hint.textContent = '暂无趋势'; return anPlaceholder('anGoodsTrend'); }
-  hint.textContent = '粒度：' + anGranLabel(data.trend.gran);
+  hint.textContent = anTrendHintText(data.trend);
+  const strip = $('anGoodsTrendStrip');
+  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {});
   anChart('anGoodsTrend').setOption(option, true);
   anBindTrendClick('anGoodsTrend', data.trend);
 }
 
 function anGranLabel(gran) {
   return { day: '按日', week: '按周', month: '按月', quarter: '按季度', year: '按年' }[gran] || '按日';
+}
+
+function anGranUnit(gran) {
+  return { day: '同一天', week: '第几周', month: '第几月', quarter: '第几季度', year: '第几年' }[gran] || '同一天';
+}
+
+function anSyncTrendLabelBtn() {
+  Array.prototype.forEach.call(document.querySelectorAll('.an-trend-label-btn'), function (btn) {
+    btn.textContent = anState.trendLabels ? '隐藏数值' : '显示数值';
+    btn.classList.toggle('is-active', !!anState.trendLabels);
+  });
+}
+
+function anToggleTrendLabels() {
+  anState.trendLabels = !anState.trendLabels;
+  anSyncTrendLabelBtn();
+  anRenderCharts();
+}
+
+function anExportTrend(which) {
+  const data = which === 'goods' ? anGoods : anCustomer;
+  const trend = (data && data.trend) || null;
+  if (!trend || !(trend.current || []).length) { toast('当前没有可导出的趋势数据', 'warn'); return; }
+  const meta = (data && data.meta) || {};
+  const metric = anState.metric;
+  const metricLabel = metric === 'qty' ? '销量' + (meta.max_unit ? '（' + meta.max_unit + '）' : '') : (metric === 'profit' ? '毛利额' : '销售额');
+  const factor = metric === 'qty' ? (Number(meta.max_factor) || 1) : 1;
+  const compareMode = trend.compare_mode === 'prev' ? '环比' : '同比';
+  const hasCompare = !!(trend.compare && trend.compare.length);
+  const headers = ['期间', '本期' + metricLabel];
+  if (hasCompare) headers.push(compareMode + '期间', compareMode + '值', '差额', '增速');
+  const rows = (trend.current || []).map(function (row, index) {
+    const curValue = Math.round((Number(row[metric]) || 0) / factor * 100) / 100;
+    const line = [row.label, curValue];
+    if (hasCompare) {
+      const cmp = (trend.compare || [])[index] || {};
+      const oldValue = Math.round((Number(cmp[metric]) || 0) / factor * 100) / 100;
+      const diff = Math.round((curValue - oldValue) * 100) / 100;
+      const rate = oldValue ? ((diff / Math.abs(oldValue)) * 100).toFixed(2) + '%' : (curValue ? '新增' : '');
+      line.push(cmp.label || '', oldValue, diff, rate);
+    }
+    return line;
+  });
+  const scope = which === 'goods'
+    ? '商品_' + ((meta.name || meta.goods_name || '') || '未命名')
+    : '客户_' + ((meta.focus_name || '') || '全部');
+  anDownloadCsv('趋势数据_' + scope + '_' + metricLabel + '_' + $('anFrom').value + '_' + $('anTo').value + '.csv', headers, rows);
+}
+
+function anTrendHintText(trend) {
+  if (!trend) return '';
+  const hasCompare = !!(trend.compare && trend.compare.length);
+  if (!hasCompare) return '粒度：' + anGranLabel(trend.gran);
+  const label = trend.compare_mode === 'prev' ? '环比' : '同比';
+  const how = trend.aligned_by === 'offset' ? '按上一周期同位置对齐' : '按年内' + anGranUnit(trend.gran) + '对齐';
+  return '粒度：' + anGranLabel(trend.gran) + '（' + label + '，' + how + '）';
 }
 
 /* ---------------- 排行柱状图 ---------------- */
@@ -1155,6 +1344,7 @@ function anRenderGoodsRank() {
 }
 
 function anRenderCharts() {
+  anSyncTrendLabelBtn();
   if (anState.view === 'rank') {
     anRenderRankChart();
   } else if (anState.view === 'customer') {
