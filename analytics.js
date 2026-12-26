@@ -4,6 +4,7 @@
  * ============================================================ */
 
 let anRequestSeq = 0;
+let anTrends = null;   // 五种粒度的趋势一次取回，切粒度本地渲染
 let anCustomerSeq = 0;
 let anGoodsSeq = 0;
 let anLineState = { offset: 0, limit: 200, total: 0, opts: null, rows: [], summary: null };
@@ -156,9 +157,22 @@ function anBindOnce() {
     anSyncCompare(true);
     anLoad();
   });
-  ['anSegment', 'anCategory', 'anProfitFilter', 'anMarket', 'anGran'].forEach(function (id) {
+  ['anSegment', 'anCategory', 'anProfitFilter', 'anMarket'].forEach(function (id) {
     if ($(id)) $(id).addEventListener('change', function () { anLoad(); });
   });
+  if ($('anGran')) {
+    $('anGran').addEventListener('change', function () {
+      // 粒度切换优先用已取回的全粒度趋势，零请求即时重绘
+      const gran = $('anGran').value || (anOverview && anOverview.trend && anOverview.trend.gran) || 'day';
+      if (anTrends && anTrends[gran] && anOverview) {
+        anOverview.trend = anTrends[gran];
+        anRenderCharts();
+        anRenderTables();
+        return;
+      }
+      anLoad();
+    });
+  }
   $('anIncludeReturns').addEventListener('change', function () { anLoad(); });
   $('anQuick').addEventListener('click', function (event) {
     const btn = event.target.closest('[data-quick]');
@@ -364,6 +378,7 @@ function anReset() {
   anState.jumpFrom = null;
   anState.keepJump = false;
   anOverview = null;
+  anTrends = null;
   anCustomer = null;
   anGoods = null;
   anRenderChips();
@@ -400,6 +415,43 @@ function anBaseQuery(extra) {
   return buildQuery(params);
 }
 
+/* 首屏只算“概览/趋势/市场/品类”，排行·矩阵·组合等重段放到空闲再补（首屏小、快） */
+const AN_FAST_SECTIONS = 'totals,trend,trends,zones,category_rank';
+const AN_HEAVY_SECTIONS = 'customer_rank,goods_rank,matrix,top_pairs,negative';
+
+function anFillHeavyPlaceholders() {
+  if (!anOverview) return;
+  if (!anOverview.customer_rank) anOverview.customer_rank = [];
+  if (!anOverview.goods_rank) anOverview.goods_rank = [];
+  if (!anOverview.top_pairs) anOverview.top_pairs = [];
+  if (!anOverview.matrix) anOverview.matrix = { customers: [], goods: [], cells: [] };
+  if (anOverview.negative_pairs === undefined) anOverview.negative_pairs = 0;
+  if (anOverview.negative_turnover === undefined) anOverview.negative_turnover = 0;
+}
+
+async function anLoadHeavy(seq) {
+  let rest = null;
+  try {
+    rest = await api('/analytics/overview?' + anBaseQuery({ all_grans: '0', sections: AN_HEAVY_SECTIONS }));
+  } catch (err) {
+    return;
+  }
+  if (seq !== anRequestSeq || !anOverview) return;
+  Object.keys(rest).forEach(function (key) {
+    if (key !== 'meta') anOverview[key] = rest[key];
+  });
+  anFillHeavyPlaceholders();
+  anResolveFocus();
+  if (anState.view === 'customer' && !anCustomer) await anLoadCustomer();
+  if (anState.view === 'goods' && !anGoods) await anLoadGoods();
+  anRenderAll();
+  const tot2 = anOverview.totals && anOverview.totals.current;
+  if (tot2) {
+    $('anFilterStatus').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) +
+      ' · ' + anInt(tot2.customers) + ' 个客户 / ' + anInt(tot2.goods) + ' 个商品';
+  }
+}
+
 async function anLoad() {
   if (!anOverview && !$('anFrom').value) return;
   const seq = ++anRequestSeq;
@@ -412,16 +464,17 @@ async function anLoad() {
   anState.loading = true;
   $('anFilterStatus').textContent = '正在计算…';
   try {
-    const data = await api('/analytics/overview?' + anBaseQuery());
+    const data = await api('/analytics/overview?' + anBaseQuery({ all_grans: '1', sections: AN_FAST_SECTIONS }));
     if (seq !== anRequestSeq) return;
     anOverview = data;
-    anResolveFocus();
-    if (anState.view === 'customer') await anLoadCustomer();
-    if (anState.view === 'goods') await anLoadGoods();
+    anTrends = data.trends && Object.keys(data.trends).length ? data.trends : null;
+    anFillHeavyPlaceholders();
     anState.loading = false;
     anRenderAll();
+    const tot = data.totals && data.totals.current;
     $('anFilterStatus').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) +
-      ' · ' + anInt(data.totals.current.customers) + ' 个客户 / ' + anInt(data.totals.current.goods) + ' 个商品';
+      (tot ? ' · ' + anInt(tot.customers) + ' 个客户 / ' + anInt(tot.goods) + ' 个商品' : '') + ' · 明细加载中…';
+    anLoadHeavy(seq);
   } catch (err) {
     anState.loading = false;
     $('anFilterStatus').textContent = err.message;
