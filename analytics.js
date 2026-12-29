@@ -998,12 +998,18 @@ function anTrendSum(list, metric) {
   }, 0);
 }
 
-/* 趋势卡顶部概览：本期合计 / 对比合计 / 差额 / 增速 */
-function anTrendStripHtml(trend, meta) {
+/* 趋势卡顶部概览：本期合计 / 对比合计 / 差额 / 增速
+   对比合计优先取 totals.compare（上期整段的权威数字）。
+   环比 + 日粒度时趋势点是“今天比昨天”，把逐点相加得到的是错的口径，
+   不能拿它当“环比期合计”（曾出现本期 3 万、环比期 36 万的假差额）。 */
+function anTrendStripHtml(trend, meta, totals) {
   const metric = anState.metric;
   const compare = !!(trend && trend.compare && trend.compare.length);
-  const cur = anTrendSum(trend && trend.current, metric);
-  const old = anTrendSum(trend && trend.compare, metric);
+  const hasTotals = !!(totals && totals.current);
+  const tcur = hasTotals ? Number(totals.current[metric]) : NaN;
+  const tcmp = hasTotals && totals.compare ? Number(totals.compare[metric]) : NaN;
+  const cur = isFinite(tcur) ? tcur : anTrendSum(trend && trend.current, metric);
+  const old = compare && isFinite(tcmp) ? tcmp : anTrendSum(trend && trend.compare, metric);
   const diff = cur - old;
   const modeLabel = trend && trend.compare_mode === 'prev' ? '环比' : '同比';
   const items = [
@@ -1186,7 +1192,7 @@ function anRenderCustomerTrend() {
   if (!option) { hint.textContent = '暂无趋势'; return anPlaceholder('anCustomerTrend'); }
   hint.textContent = anTrendHintText(data.trend);
   const strip = $('anCustomerTrendStrip');
-  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {});
+  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {}, data.totals);
   anChart('anCustomerTrend').setOption(option, true);
   anBindTrendClick('anCustomerTrend', data.trend);
 }
@@ -1199,7 +1205,7 @@ function anRenderGoodsTrend() {
   if (!option) { hint.textContent = '暂无趋势'; return anPlaceholder('anGoodsTrend'); }
   hint.textContent = anTrendHintText(data.trend);
   const strip = $('anGoodsTrendStrip');
-  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {});
+  if (strip) strip.innerHTML = anTrendStripHtml(data.trend, data.meta || {}, data.totals);
   anChart('anGoodsTrend').setOption(option, true);
   anBindTrendClick('anGoodsTrend', data.trend);
 }

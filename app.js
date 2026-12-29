@@ -476,6 +476,7 @@ async function doLogin() {
     localStorage.removeItem(API_KEY);
     token = json.data.token;
     localStorage.setItem(TOKEN_KEY, token);
+    syncDesktopToken();
     currentUser = json.data.staff;
     rememberLoginAccount(username);
     $('loginPassword').value = '';
@@ -503,9 +504,20 @@ function doLogout() {
   $('loginPassword').value = '';
 }
 
+function syncDesktopToken() {
+  /* 桌面端主进程要用同一个登录令牌连打印长连接；令牌过期时它会自己重连 */
+  if (window.billingDesktop && window.billingDesktop.setAuthToken) {
+    try {
+      const p = window.billingDesktop.setAuthToken(token || '');
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) { /* 浏览器版忽略 */ }
+  }
+}
+
 async function restoreSession() {
   try {
     currentUser = await api('/auth/me');
+    syncDesktopToken();
     showApp();
     await initApp();
   } catch (err) {
@@ -6759,8 +6771,48 @@ async function doPrint() {
       const result = await window.billingDesktop.getConfig();
       if (!result.ok) return toast(result.error || '读取打印设置失败', 'err');
       const job = buildDesktopPrintJob(result.config);
+
+      /* 防呆（第 1 关，纯本地、毫秒级，不联网）：这张单本机/手机已经打过就先问一句 */
+      let alreadyAsked = false;
+      if (window.billingDesktop.checkPrintState && job.header && job.header.order_no) {
+        let state = null;
+        try {
+          state = await window.billingDesktop.checkPrintState(job.header.order_no, { network: false });
+        } catch (err) { state = null; }
+        if (state && state.printed) {
+          alreadyAsked = true;
+          const who = state.origin === 'mobile' ? '手机' : '本机';
+          const ok = await askConfirm(
+            '单号 ' + job.header.order_no + ' 在 ' + (state.at || '刚才') + ' 已经打印过（' + who + '）\n' +
+            '同一张单再打会多出一张纸，确认要再打一张吗？',
+            { confirmText: '仍要打印', cancelText: '不打了', danger: false }
+          );
+          if (!ok) return;
+          job.force = true;
+        }
+      }
+
       const opened = await window.billingDesktop.openPrintSettings(job);
       if (!opened || opened.ok === false) return toast((opened && opened.error) || '打开打印设置失败', 'err');
+
+      /* 防呆（第 2 关，后台核实换电脑/别处打印）：不阻塞打开窗口，最多等 700ms */
+      if (!alreadyAsked && window.billingDesktop.checkPrintState && job.header && job.header.order_no) {
+        window.billingDesktop.checkPrintState(job.header.order_no, { network: true }).then(function (state) {
+          if (!state || !state.printed || state.local) return;
+          var who = state.origin === 'mobile' ? '手机' : '另一台电脑';
+          askConfirm(
+            '单号 ' + job.header.order_no + ' 在 ' + (state.at || '刚才') + ' 已经在' + who + '上打印过\n' +
+            '如果仍要打印，请在设置窗口点“打印当前单据”；不想打就点下面的取消。',
+            { confirmText: '知道了', cancelText: '取消这次打印', danger: false }
+          ).then(function (ok) {
+            if (!ok && window.billingDesktop.closeSettings) {
+              window.billingDesktop.closeSettings();
+              toast('已取消这张单的打印', 'ok');
+            }
+          });
+        }).catch(function () { /* 网络查不到就不打扰 */ });
+      }
+
       return toast('已打开打印设置，请在设置窗口点击“打印当前单据”', 'ok');
     } catch (err) {
       return toast('打印失败：' + (err.message || err), 'err');
